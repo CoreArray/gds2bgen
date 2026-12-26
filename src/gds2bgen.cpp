@@ -333,6 +333,16 @@ static void skip_genotype_data_block(istream &stream, const bgen::Context &conte
 }
 
 
+/// Throw an error since the file ends before the variant is completely read.
+/// The bgen library does not check whether a genotype data block is fully read
+static void throw_truncated(size_t idx)
+{
+	throw ErrCoreArray(
+		"The bgen file is truncated: unexpected end of file at variant %lld.",
+		(long long)idx);
+}
+
+
 /// Get the info of bgen file
 COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Info(SEXP bgen_fn)
 {
@@ -415,6 +425,7 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Info(SEXP bgen_fn)
 
 				genfile::byte_t *buf_ptr, *buf_end;
 				bgen::read_genotype_data_block(m_stream, m_context, &m_buffer1);
+				if (!m_stream) throw_truncated(1);
 				if ((m_context.flags & bgen::e_CompressedSNPBlocks) !=
 					bgen::e_NoCompression)
 				{
@@ -512,11 +523,13 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 		// skip
 		for (int idx=1; idx < start; idx++)
 		{
-			bgen::read_snp_identifying_data(m_stream, m_context,
+			if (!bgen::read_snp_identifying_data(m_stream, m_context,
 				&snpid, &rsid, &chr, &position,
 				[&alleles](size_t n) { alleles.resize(n); },
-				[&alleles](size_t i, string const& allele) { alleles.at(i) = allele; }
-			);
+				[&alleles](size_t i, string const& allele) { alleles.at(i) = allele; }))
+			{
+				throw_truncated(idx);
+			}
 			skip_genotype_data_block(m_stream, m_context);
 		}
 		// the number of variants computed
@@ -538,11 +551,13 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 		// for-loop
 		for (size_t idx=start; count > 0; idx++, count--)
 		{
-			bgen::read_snp_identifying_data(m_stream, m_context,
+			if (!bgen::read_snp_identifying_data(m_stream, m_context,
 				&snpid, &rsid, &chr, &position,
 				[&alleles](size_t n) { alleles.resize(n); },
-				[&alleles](size_t i, string const& allele) { alleles.at(i) = allele; }
-			);
+				[&alleles](size_t i, string const& allele) { alleles.at(i) = allele; }))
+			{
+				throw_truncated(idx);
+			}
 			// variant.id
 			I32 = idx;
 			GDS_Array_AppendData(varIdx, 1, &I32, svInt32);
@@ -583,6 +598,7 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 			ProbSetter setter(&probs);
 			bgen::read_and_parse_genotype_data_block<ProbSetter>(m_stream,
 				m_context, setter, &m_buffer1, &m_buffer2);
+			if (!m_stream) throw_truncated(idx);
 
 			// integer genotypes
 			if (varGeno)

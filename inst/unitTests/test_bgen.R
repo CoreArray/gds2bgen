@@ -190,22 +190,32 @@ test.padded_data_block <- function()
 
 test.corrupted_file <- function()
 {
-    # an error instead of terminating the R session
+    # an error instead of terminating the R session or importing wrong data
     gds.fn <- .to_gds(.bgen.fn(), prob=TRUE)
     out.fn <- tempfile(fileext=".bgen")
     on.exit(unlink(c(gds.fn, out.fn)))
-    for (z in c("zlib", "zstd"))
+    for (z in c("zlib", "zstd", "none"))
     {
         fn <- .to_bgen(gds.fn, compression=z)
         r <- readBin(fn, "raw", file.size(fn))
         unlink(fn)
         n <- length(r)
-        # truncated in the last variant & in the middle, and overwritten bytes
-        v <- r; v[seq.int(n %/% 2L, length.out=400L)] <- as.raw(0L)
-        for (x in list(r[seq_len(n-100L)], r[seq_len(n %/% 2L)], v))
+        # truncated in the last variant & in the middle
+        x <- list(r[seq_len(n-1L)], r[seq_len(n-100L)], r[seq_len(n %/% 2L)])
+        # overwritten bytes, not detectable without compression
+        if (z != "none")
         {
-            writeBin(x, out.fn)
-            checkException(.to_gds(out.fn), z, silent=TRUE)
+            v <- r; v[seq.int(n %/% 2L, length.out=400L)] <- as.raw(0L)
+            x <- c(x, list(v))
+        }
+        for (i in seq_along(x))
+        {
+            writeBin(x[[i]], out.fn)
+            msg <- sprintf("compression: %s, %d", z, i)
+            checkException(.to_gds(out.fn), msg, silent=TRUE)
+            # truncated files, skip the variants before 'start'
+            if (i <= 3L)
+                checkException(.to_gds(out.fn, start=199L), msg, silent=TRUE)
         }
     }
 }
