@@ -9,6 +9,9 @@ CHANGES IN VERSION 0.9.7 (2026-12)
       storing all three genotype probabilities in GP (e.g., from
       `seqVCF2GDS()`); GP created by earlier versions is still supported
 
+    o bug fix: `seqBGEN2GDS()` ignored the user-defined 'ignore.chr.prefix'
+      when running in parallel
+
     o fix the number of arguments in the registration of 'SEQ_BGEN_Import'
 
 

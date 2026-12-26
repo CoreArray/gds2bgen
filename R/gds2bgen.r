@@ -231,7 +231,8 @@ seqBGEN2GDS <- function(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
             # conversion in parallel
             seqParallel(parallel, NULL,
                 FUN = function(bgen.fn, storage.option, float.type,
-                    dosage, geno, prob, optim, ptmpfn, psplit, verbose)
+                    dosage, geno, prob, ignore.chr.prefix, optim, ptmpfn, psplit,
+                    verbose)
                 {
                     # the process id, starting from one
                     i <- SeqArray:::process_index
@@ -239,6 +240,7 @@ seqBGEN2GDS <- function(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
                     gds2bgen::seqBGEN2GDS(bgen.fn, ptmpfn[i],
                         storage.option = storage.option,
                         float.type = float.type, dosage = dosage, geno = geno, prob = prob,
+                        ignore.chr.prefix = ignore.chr.prefix,
                         start = psplit[[1L]][i], count = psplit[[2L]][i],
                         optimize = optim, digest = FALSE, parallel = FALSE,
                         verbose = FALSE
@@ -247,6 +249,7 @@ seqBGEN2GDS <- function(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
                 }, split = "none",
                 bgen.fn = bgen.fn, storage.option = storage.option,
                 float.type = float.type, dosage = dosage, geno = geno, prob = prob,
+                ignore.chr.prefix = ignore.chr.prefix,
                 optim = optimize, ptmpfn = ptmpfn, psplit = psplit, verbose = verbose
             )
 
