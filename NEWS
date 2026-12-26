@@ -1,3 +1,9 @@
+CHANGES IN VERSION 0.9.7 (2026-12)
+-------------------------
+
+    o fix the number of arguments in the registration of 'SEQ_BGEN_Import'
+
+
 CHANGES IN VERSION 0.9.6 (2026-10)
 -------------------------
 
