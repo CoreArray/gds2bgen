@@ -1,0 +1,377 @@
+#############################################################################
+#
+# DESCRIPTION: test the format conversion between BGEN and GDS
+#
+
+library(RUnit)
+library(SeqArray)
+library(gds2bgen)
+
+
+#############################################################################
+# Internal functions
+#
+
+.bgen.fn <- function()
+    system.file("extdata", "example.8bits.bgen", package="gds2bgen")
+
+.node <- function(gds.fn, nm)
+{
+    f <- openfn.gds(gds.fn)
+    on.exit(closefn.gds(f))
+    read.gdsn(index.gdsn(f, nm))
+}
+
+# read a SeqArray variable with a variant filter
+.seqget <- function(gds.fn, nm, variant.sel=NULL)
+{
+    f <- seqOpen(gds.fn)
+    on.exit(seqClose(f))
+    if (!is.null(variant.sel))
+        seqSetFilter(f, variant.sel=variant.sel, verbose=FALSE)
+    seqGetData(f, nm)
+}
+
+.to_gds <- function(bgen.fn, ...)
+{
+    fn <- tempfile(fileext=".gds")
+    seqBGEN2GDS(bgen.fn, fn, storage.option="ZIP_RA", ..., verbose=FALSE)
+    fn
+}
+
+.to_bgen <- function(gds, ...)
+{
+    fn <- tempfile(fileext=".bgen")
+    seqGDS2BGEN(gds, fn, ..., verbose=FALSE)
+    fn
+}
+
+# all variant-level data in a GDS file
+.content <- function(gds.fn)
+{
+    nm <- c("variant.id", "position", "chromosome", "allele", "annotation/id",
+        "annotation/format/DS/data", "annotation/format/DS/@data",
+        "annotation/format/GP/data", "annotation/format/GP/@data")
+    sapply(nm, function(s) .node(gds.fn, s), simplify=FALSE)
+}
+
+.int <- function(raw) sum(as.integer(raw) * 256^(seq_along(raw) - 1L))
+
+# decode a bgen file without the bgen library, as the reference in the tests
+# (layout v1.2, zlib, 8 bits, unphased, bi-allelic and diploid only)
+.decode_bgen <- function(fn)
+{
+    r <- readBin(fn, "raw", file.size(fn))
+    pos <- .int(r[1:4]) + 4        # the first variant data block
+    nvar <- .int(r[9:12])
+    nsamp <- .int(r[13:16])
+    get <- function(n)
+    {
+        force(n)                   # 'n' may call get() as well
+        v <- r[pos + seq_len(n)]
+        pos <<- pos + n
+        v
+    }
+    str <- function(n) rawToChar(get(.int(get(n))))
+    ans <- list(id=character(nvar), chr=character(nvar), pos=integer(nvar),
+        allele=character(nvar), het=matrix(NA_real_, nsamp, nvar),
+        hom=matrix(NA_real_, nsamp, nvar))
+    for (i in seq_len(nvar))
+    {
+        str(2L)                    # variant identifier, not used
+        ans$id[i] <- str(2L)
+        ans$chr[i] <- str(2L)
+        ans$pos[i] <- as.integer(.int(get(4L)))
+        stopifnot(.int(get(2L)) == 2L)
+        a <- str(4L)
+        ans$allele[i] <- paste(a, str(4L), sep=",")
+        size <- .int(get(4L))
+        get(4L)                    # uncompressed size, not used
+        z <- as.integer(memDecompress(get(size - 4L), "gzip"))
+        stopifnot(z[7:8] == 2L, z[nsamp + 9:10] == c(0L, 8L))
+        miss <- z[8L + seq_len(nsamp)] >= 128L
+        p <- matrix(z[-seq_len(nsamp + 10L)], nrow=2L) / 255
+        p[, miss] <- NA
+        ans$het[, i] <- p[2L, ]
+        ans$hom[, i] <- 1 - p[1L, ] - p[2L, ]
+    }
+    stopifnot(pos == length(r))
+    ans$dosage <- ans$het + 2*ans$hom
+    # GP stored in GDS: het and hom of each variant in the adjacent columns
+    ans$GP <- matrix(rbind(as.vector(t(ans$het)), as.vector(t(ans$hom))),
+        ncol=nsamp)
+    ans$GP <- t(ans$GP)
+    ans
+}
+
+.check_equal <- function(target, current, tolerance=1e-7, msg="")
+{
+    target <- as.vector(target); current <- as.vector(current)
+    checkIdentical(length(target), length(current), msg)
+    checkIdentical(is.na(target), is.na(current), paste(msg, "(missing values)"))
+    checkTrue(max(abs(target - current), na.rm=TRUE) <= tolerance, msg)
+}
+
+# a SeqArray file with three genotype probabilities (ref-hom, het, alt-hom)
+.vcf_gds <- function()
+{
+    vcf.fn <- tempfile(fileext=".vcf")
+    on.exit(unlink(vcf.fn))
+    s <- c("#CHROM POS ID REF ALT QUAL FILTER INFO FORMAT s1 s2",
+        "1 10 r1 A G . . . GT:GP 0/0:1,0,0 0/1:0,1,0",
+        "1 15 r2 A G . . . GT 0/0 0/1",              # no GP
+        "1 20 r3 C T . . . GT:GP 1/1:0,0,1 0/0:1,0,0",
+        "1 30 r4 C T . . . GT:GP 0/1:0.2,0.6,0.2 ./.:.,.,.")
+    writeLines(c("##fileformat=VCFv4.2",
+        '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">',
+        '##FORMAT=<ID=GP,Number=G,Type=Float,Description="Probabilities">',
+        gsub(" ", "\t", s, fixed=TRUE)), vcf.fn)
+    fn <- tempfile(fileext=".gds")
+    seqVCF2GDS(vcf.fn, fn, verbose=FALSE)
+    fn
+}
+
+
+#############################################################################
+# Test functions
+#
+
+test.registration <- function()
+{
+    # the numbers of arguments in .Call() should match the registration
+    reg <- getDLLRegisteredRoutines("gds2bgen")$.Call
+    num <- list()
+    walk <- function(e)
+    {
+        if (is.call(e))
+        {
+            if (identical(e[[1L]], as.name(".Call")))
+                num[[length(num)+1L]] <<- list(as.character(e[[2L]]), length(e)-2L)
+            for (i in as.list(e)) if (!missing(i)) walk(i)
+        }
+    }
+    for (fn in c("seqBGEN_Info", "seqBGEN2GDS", "seqGDS2BGEN"))
+        walk(body(getExportedValue("gds2bgen", fn)))
+    checkTrue(all(names(reg) %in% vapply(num, `[[`, "", 1L)))
+    for (v in num)
+        checkEquals(reg[[v[[1L]]]]$numParameters, v[[2L]], v[[1L]])
+}
+
+
+test.info <- function()
+{
+    v <- seqBGEN_Info(.bgen.fn(), verbose=FALSE)
+    checkEquals(v$num.sample, 500L)
+    checkEquals(v$num.variant, 199L)
+    checkEquals(v$compression, "zlib")
+    checkEquals(v$layout, "v1.2")
+    checkEquals(v$unphased, TRUE)
+    checkEquals(v$bits, 8L)
+    checkEquals(c(v$ploidy.min, v$ploidy.max), c(2L, 2L))
+    checkEquals(length(v$sample.id), 500L)
+}
+
+
+test.padded_data_block <- function()
+{
+    # unused space between the header and the first variant data block
+    fn <- .bgen.fn()
+    r <- readBin(fn, "raw", file.size(fn))
+    off <- .int(r[1:4])
+    pad.fn <- tempfile(fileext=".bgen")
+    writeBin(c(writeBin(as.integer(off + 100L), raw(), endian="little"),
+        r[5:(off+4)], raw(100L), r[(off+5):length(r)]), pad.fn)
+    checkIdentical(seqBGEN_Info(pad.fn, verbose=FALSE), seqBGEN_Info(fn, verbose=FALSE))
+    g1 <- .to_gds(fn, prob=TRUE); g2 <- .to_gds(pad.fn, prob=TRUE)
+    checkIdentical(.content(g1), .content(g2))
+    unlink(c(pad.fn, g1, g2))
+}
+
+
+test.import <- function()
+{
+    ref <- .decode_bgen(.bgen.fn())
+    checkTrue(anyNA(ref$dosage), "the example should have missing genotypes")
+
+    fn <- .to_gds(.bgen.fn(), float.type="double", geno=TRUE, prob=TRUE)
+    checkIdentical(.node(fn, "annotation/id"), ref$id)
+    checkIdentical(.node(fn, "position"), ref$pos)
+    checkIdentical(.node(fn, "allele"), ref$allele)
+    checkIdentical(.node(fn, "chromosome"), sub("^0", "", ref$chr))
+    .check_equal(ref$dosage, .seqget(fn, "annotation/format/DS"), msg="DS")
+
+    # the most likely genotype, except the ties
+    g <- .seqget(fn, "genotype")
+    g <- g[1L,,] + g[2L,,]
+    p <- list(1 - ref$het - ref$hom, ref$het, ref$hom)
+    m <- pmax(p[[1L]], p[[2L]], p[[3L]])
+    checkIdentical(as.vector(is.na(g)), as.vector(is.na(m)), "GT, missing values")
+    for (i in 0:2)
+        checkTrue(all((m - p[[i+1L]])[which(g == i)] < 1e-7), "GT")
+    unlink(fn)
+
+    # rounding errors according to the storage type
+    err <- c(packed8=1/254, packed16=1/65534, single=1e-6, sp.real32=1e-6,
+        sp.real64=1e-7)
+    for (s in names(err))
+    {
+        fn <- .to_gds(.bgen.fn(), float.type=s, prob=TRUE)
+        .check_equal(ref$dosage, .node(fn, "annotation/format/DS/data"),
+            err[[s]] + 1e-7, paste("DS", s))
+        .check_equal(ref$GP, .node(fn, "annotation/format/GP/data"),
+            err[[s]] + 1e-7, paste("GP", s))
+        unlink(fn)
+    }
+}
+
+
+test.import.GP <- function()
+{
+    # seqGetData() depends on the lengths in 'GP/@data'
+    ref <- .decode_bgen(.bgen.fn())
+    fn <- .to_gds(.bgen.fn(), float.type="double", prob=TRUE)
+    checkTrue(all(.node(fn, "annotation/format/GP/@data") == 2L))
+    n <- length(ref$id)
+    for (i in list(seq_len(n), 1L, 2L, 1:10, 100L, n))
+    {
+        v <- .seqget(fn, "annotation/format/GP", i)
+        checkTrue(all(v$length == 2L))
+        .check_equal(ref$GP[, rbind(2L*i - 1L, 2L*i)], v$data,
+            msg=paste("GP of variants from", i[1L]))
+    }
+    unlink(fn)
+}
+
+
+test.export.GP <- function()
+{
+    fn <- .to_gds(.bgen.fn(), float.type="double", prob=TRUE)
+    ref <- .content(fn)
+
+    # BGEN => GDS => BGEN => GDS
+    for (s in c("zlib", "zstd", "none"))
+    {
+        b <- .to_bgen(fn, prob.source="GP", compression=s)
+        g <- .to_gds(b, float.type="double", prob=TRUE)
+        v <- .content(g)
+        for (nm in names(ref)[1:5]) checkIdentical(v[[nm]], ref[[nm]], paste(s, nm))
+        .check_equal(ref[["annotation/format/GP/data"]],
+            v[["annotation/format/GP/data"]], msg=paste("GP", s))
+        unlink(c(b, g))
+    }
+
+    # GDS files from gds2bgen (<= v0.9.6): 'GP/@data' is 3 instead of 2
+    f <- openfn.gds(fn, readonly=FALSE)
+    n <- index.gdsn(f, "annotation/format/GP/@data")
+    add.gdsn(index.gdsn(f, "annotation/format/GP"), "@data", read.gdsn(n) + 1L,
+        storage="int32", replace=TRUE, visible=FALSE)
+    closefn.gds(f)
+    checkTrue(all(.node(fn, "annotation/format/GP/@data") == 3L))
+    b <- .to_bgen(fn, prob.source="GP")
+    g <- .to_gds(b, float.type="double", prob=TRUE)
+    .check_equal(ref[["annotation/format/GP/data"]],
+        .node(g, "annotation/format/GP/data"), msg="GP with the old lengths")
+    unlink(c(fn, b, g))
+}
+
+
+test.export.GP_with_3_prob <- function()
+{
+    ds <- cbind(c(0, 1), NA, c(2, 0), c(1, NA))
+    fn <- .vcf_gds()
+    b <- .to_bgen(fn)              # "auto" uses GP
+    g <- .to_gds(b, float.type="double")
+    .check_equal(ds, .node(g, "annotation/format/DS/data"))
+    unlink(c(b, g))
+
+    # with a sample and variant filter
+    f <- seqOpen(fn)
+    seqSetFilter(f, sample.sel=2L, variant.sel=c(1L, 3L), verbose=FALSE)
+    b <- .to_bgen(f)
+    seqClose(f)
+    g <- .to_gds(b, float.type="double")
+    .check_equal(ds[2L, c(1L, 3L)], .node(g, "annotation/format/DS/data"))
+    unlink(c(fn, b, g))
+}
+
+
+test.export.DS_GT <- function()
+{
+    fn <- .to_gds(.bgen.fn(), float.type="double", geno=TRUE)
+    ds <- .node(fn, "annotation/format/DS/data")
+    gt <- .seqget(fn, "genotype")
+    for (s in c("DS", "GT"))
+    {
+        b <- .to_bgen(fn, prob.source=s, bits=16L)
+        g <- .to_gds(b, float.type="double")
+        v <- if (s == "DS") ds else gt[1L,,] + gt[2L,,]
+        .check_equal(v, .node(g, "annotation/format/DS/data"), 1e-4, s)
+        unlink(c(b, g))
+    }
+    unlink(fn)
+}
+
+
+test.start_count <- function()
+{
+    # the skipped variants, for each type of data block
+    fn <- .to_gds(.bgen.fn(), float.type="double", prob=TRUE)
+    for (s in c("zlib", "zstd", "none"))
+    {
+        b <- .to_bgen(fn, compression=s)
+        g <- .to_gds(b, prob=TRUE)
+        ref <- .content(g)
+        for (st in c(2L, 100L, 197L))
+        {
+            g2 <- .to_gds(b, prob=TRUE, start=st, count=3L)
+            v <- .content(g2)
+            i <- st:(st+2L)
+            msg <- paste(s, "start =", st)
+            for (nm in names(ref)[1:5])
+                checkIdentical(as.vector(v[[nm]]), as.vector(ref[[nm]][i]), msg)
+            checkIdentical(v[["annotation/format/DS/data"]],
+                ref[["annotation/format/DS/data"]][, i], msg)
+            checkIdentical(v[["annotation/format/GP/data"]],
+                ref[["annotation/format/GP/data"]][, rbind(2L*i - 1L, 2L*i)], msg)
+            unlink(g2)
+        }
+        unlink(c(b, g))
+    }
+    # out of range
+    checkException(.to_gds(.bgen.fn(), start=200L, count=1L), silent=TRUE)
+    unlink(fn)
+}
+
+
+test.parallel <- function()
+{
+    # no forking on Windows
+    if (.Platform$OS.type == "windows") return(invisible())
+    fn <- .to_gds(.bgen.fn(), float.type="double", prob=TRUE)
+    b <- .to_bgen(fn, compression="none")
+    for (s in c(.bgen.fn(), b))
+    {
+        g1 <- .to_gds(s, prob=TRUE)
+        g2 <- .to_gds(s, prob=TRUE, parallel=2L)
+        checkIdentical(.content(g1), .content(g2), basename(s))
+        unlink(c(g1, g2))
+    }
+    unlink(c(fn, b))
+}
+
+
+test.ignore_chr_prefix <- function()
+{
+    # the chromosome is "01" in the example
+    np <- if (.Platform$OS.type == "windows") 1L else 1:2
+    for (n in np)
+    {
+        for (v in list(list("XX", "01"), list("0", "1"), list(c("chr", "0"), "1")))
+        {
+            fn <- .to_gds(.bgen.fn(), ignore.chr.prefix=v[[1L]], parallel=n)
+            checkIdentical(unique(.node(fn, "chromosome")), v[[2L]],
+                sprintf("prefix: %s, parallel: %d", v[[1L]][1L], n))
+            unlink(fn)
+        }
+    }
+}
