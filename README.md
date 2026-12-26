@@ -71,7 +71,7 @@ seqBGEN_Info(bgen_fn)
 ## Layout version: v1.2
 ## Unphased: TRUE
 ## # of bits: 8
-## Ploidy: 2
+## Ploidy: 2 (first variant only)
 ## sample id: sample_001, sample_002, sample_003, sample_004, ...
 
 

@@ -50,13 +50,27 @@ tm <- function() strftime(Sys.time(), "%Y-%m-%d %H:%M:%S")
 }
 
 
+# show the ploidy or the range of ploidy
+.ploidy_text <- function(p.min, p.max)
+{
+    if (p.min == p.max) p.min else paste0("[", p.min, ", ", p.max, "]")
+}
+
+# the note for the ploidy if other variants are not checked
+.ploidy_note <- function(info)
+{
+    if (info$layout=="v1.2" && info$num.variant>1L) " (first variant only)" else ""
+}
+
+
 #############################################################
 # Get bgen file information
 #
-seqBGEN_Info <- function(bgen.fn=NULL, verbose=TRUE)
+seqBGEN_Info <- function(bgen.fn=NULL, scan.ploidy=FALSE, verbose=TRUE)
 {
     # check
     stopifnot(is.null(bgen.fn) | is.character(bgen.fn))
+    stopifnot(is.logical(scan.ploidy), length(scan.ploidy)==1L, !is.na(scan.ploidy))
     if (is.null(bgen.fn))
         return(.Call(SEQ_BGEN_Info, NULL))
 
@@ -73,10 +87,32 @@ seqBGEN_Info <- function(bgen.fn=NULL, verbose=TRUE)
         .cat("Layout version: ", rv$layout)
         .cat("Unphased: ", rv$unphased)
         .cat("# of bits: ", rv$bits)
-        if (rv$ploidy.min == rv$ploidy.max)
-            .cat("Ploidy: ", rv$ploidy.min)
-        else
-            .cat("Ploidy: [", rv$ploidy.min, ", ", rv$ploidy.max, "]")
+        if (scan.ploidy) .cat("Scanning the ploidy of variants:")
+    }
+    if (scan.ploidy)
+    {
+        p <- .Call(SEQ_BGEN_Ploidy, bgen.fn, verbose)
+        names(p) <- c("min", "max", "num.variant")
+        rv$ploidy <- p <- as.data.frame(p)
+        if (nrow(p) > 0L)
+        {
+            # all variants instead of the first one
+            rv$ploidy.min <- min(p$min)
+            rv$ploidy.max <- max(p$max)
+        }
+    }
+    if (verbose)
+    {
+        .cat("Ploidy: ", .ploidy_text(rv$ploidy.min, rv$ploidy.max),
+            if (!scan.ploidy) .ploidy_note(rv))
+        if (scan.ploidy)
+        {
+            for (i in seq_len(nrow(p)))
+            {
+                .cat("    ", .ploidy_text(p$min[i], p$max[i]), ": ",
+                    p$num.variant[i], " variant", if (p$num.variant[i] > 1L) "s")
+            }
+        }
        	cat("Sample id: ")
         if (is.null(rv$sample.id))
         {
@@ -166,10 +202,8 @@ seqBGEN2GDS <- function(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
         .cat("    layout version: ", info$layout)
         .cat("    unphased: ", info$unphased)
         .cat("    # of bits: ", info$bits)
-        if (info$ploidy.min == info$ploidy.max)
-            .cat("    ploidy: ", info$ploidy.min)
-        else
-            .cat("    ploidy: [", info$ploidy.min, ", ", info$ploidy.max, "]")
+        .cat("    ploidy: ", .ploidy_text(info$ploidy.min, info$ploidy.max),
+            .ploidy_note(info))
        	cat("    sample id: ")
         if (is.null(info$sample.id))
         {

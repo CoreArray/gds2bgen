@@ -31,6 +31,7 @@
 #include "genfile/bgen/bgen.hpp"
 #include <algorithm>
 #include <fstream>
+#include <map>
 
 
 using namespace std;
@@ -383,6 +384,201 @@ static void hap_to_geno_prob(vector<vector<double>> &probs, const size_t n_allel
 		}
 	}
 }
+
+
+/// Read the minimum and maximum ploidy of each variant (layout v1.2 only),
+/// without reading and decompressing the whole genotype data block
+class COREARRAY_DLL_LOCAL CPloidyReader
+{
+public:
+	CPloidyReader(istream &stream, const bgen::Context &context):
+		m_stream(stream), m_context(context), m_zstd(NULL), m_buffer(4096)
+	{
+		m_compression = context.flags & bgen::e_CompressedSNPBlocks;
+		// file size
+		const streampos pos = stream.tellg();
+		stream.seekg(0, ios::end);
+		m_file_size = stream.tellg();
+		stream.seekg(pos);
+		// decompression
+		memset(&m_zlib, 0, sizeof(m_zlib));
+		if (m_compression == bgen::e_ZlibCompression)
+		{
+			if (inflateInit(&m_zlib) != Z_OK)
+				throw ErrCoreArray("Fail to initialize the zlib library.");
+		} else if (m_compression == bgen::e_ZstdCompression)
+		{
+			m_zstd = ZSTD_createDStream();
+			if (!m_zstd)
+				throw ErrCoreArray("Fail to initialize the zstd library.");
+		} else if (m_compression != bgen::e_NoCompression)
+			throw ErrCoreArray("Unknown compression method in the bgen file.");
+	}
+
+	~CPloidyReader()
+	{
+		if (m_compression == bgen::e_ZlibCompression) inflateEnd(&m_zlib);
+		if (m_zstd) ZSTD_freeDStream(m_zstd);
+	}
+
+	/// Get the ploidy from the genotype data block of the variant 'idx', and
+	/// then move to the next variant
+	void Read(size_t idx, int &min_ploidy, int &max_ploidy)
+	{
+		uint32_t size = 0;
+		bgen::read_little_endian_integer(m_stream, &size);
+		const C_Int64 pos = m_stream.tellg();
+		if (!m_stream || pos + (C_Int64)size > m_file_size)
+			throw_truncated(idx);
+
+		// # of samples (4 bytes), # of alleles (2), min ploidy (1), max ploidy (1)
+		genfile::byte_t head[8];
+		size_t n_head = 0;
+		if (m_compression == bgen::e_NoCompression)
+		{
+			if (size >= sizeof(head))
+			{
+				m_stream.read((char*)head, sizeof(head));
+				n_head = m_stream.gcount();
+			}
+		} else if (size >= 4)
+		{
+			uint32_t raw_size;  // not used
+			bgen::read_little_endian_integer(m_stream, &raw_size);
+			n_head = decompress(size - 4, head, sizeof(head));
+		}
+
+		uint32_t n_samp = 0;
+		if (n_head == sizeof(head))
+			bgen::read_little_endian_integer(head, head + 4, &n_samp);
+		if (n_head != sizeof(head) || n_samp != m_context.number_of_samples)
+		{
+			throw ErrCoreArray("Invalid genotype data block at variant %lld.",
+				(long long)idx);
+		}
+		min_ploidy = head[6]; max_ploidy = head[7];
+		m_stream.seekg(pos + (C_Int64)size);
+	}
+
+private:
+	istream &m_stream;
+	const bgen::Context &m_context;
+	uint32_t m_compression;
+	C_Int64 m_file_size;
+	z_stream m_zlib;
+	ZSTD_DStream *m_zstd;
+	vector<char> m_buffer;
+
+	/// Decompress the first 'n_out' bytes, return the number of bytes obtained
+	size_t decompress(size_t n_in, genfile::byte_t *out, const size_t n_out)
+	{
+		if (m_zstd)
+		{
+			if (ZSTD_isError(ZSTD_initDStream(m_zstd))) return 0;
+		} else {
+			if (inflateReset(&m_zlib) != Z_OK) return 0;
+		}
+		size_t n = 0;
+		while (n < n_out && n_in > 0)
+		{
+			const size_t m = std::min(n_in, m_buffer.size());
+			m_stream.read(&m_buffer[0], m);
+			if (!m_stream) break;
+			n_in -= m;
+			if (m_zstd)
+			{
+				ZSTD_inBuffer ib = { &m_buffer[0], m, 0 };
+				ZSTD_outBuffer ob = { out, n_out, n };
+				while (ib.pos < ib.size && ob.pos < ob.size)
+				{
+					const size_t r = ZSTD_decompressStream(m_zstd, &ob, &ib);
+					if (ZSTD_isError(r)) return 0;
+					if (r == 0) return ob.pos;  // the end of the frame
+				}
+				n = ob.pos;
+			} else {
+				m_zlib.next_in = (Bytef*)&m_buffer[0];
+				m_zlib.avail_in = m;
+				m_zlib.next_out = out + n;
+				m_zlib.avail_out = n_out - n;
+				const int r = inflate(&m_zlib, Z_SYNC_FLUSH);
+				n = n_out - m_zlib.avail_out;
+				if (r != Z_OK) return (r == Z_STREAM_END) ? n : 0;
+			}
+		}
+		return n;
+	}
+};
+
+
+/// Scan the ploidy of all variants in a bgen file, return a list of the minimum
+/// ploidy, the maximum ploidy, and the number of variants
+COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Ploidy(SEXP bgen_fn, SEXP Verbose)
+{
+	const char *filename = CHAR(STRING_ELT(bgen_fn, 0));
+	const bool verbose = (Rf_asLogical(Verbose) == TRUE);
+	COREARRAY_TRY
+
+		// open the bgen file
+		ifstream m_stream(filename, ifstream::binary);
+		if (!m_stream)
+			throw ErrCoreArray("Can't open the file '%s'.", filename);
+		uint32_t m_offset; // offset byte from top of bgen file
+		bgen::read_offset(m_stream, &m_offset);
+		bgen::Context m_context;
+		bgen::read_header_block(m_stream, &m_context);
+		const size_t nVariant = m_context.number_of_variants;
+
+		// (min, max) => the number of variants
+		map<pair<int, int>, int> num;
+		if ((m_context.flags & bgen::e_Layout) == bgen::e_Layout2)
+		{
+			// jump to the first variant data block
+			m_stream.seekg(m_offset + 4);
+			CPloidyReader reader(m_stream, m_context);
+			CProgress prog(verbose ? (C_Int64)nVariant : -1, R_NilValue);
+			string chr, snpid, rsid;
+			uint32_t position;
+			for (size_t idx=1; idx <= nVariant; idx++)
+			{
+				pair<int, int> p;
+				try {
+					if (!bgen::read_snp_identifying_data(m_stream, m_context,
+						&snpid, &rsid, &chr, &position,
+						[](size_t n) { }, [](size_t i, string const& allele) { }))
+					{
+						throw_truncated(idx);
+					}
+					reader.Read(idx, p.first, p.second);
+				} catch (bgen::BGenError &) {
+					if (!m_stream) throw_truncated(idx);
+					throw;
+				}
+				num[p] ++;
+				prog.Forward(1);
+			}
+		} else if (nVariant > 0)
+		{
+			// always diploid in layout v1.1
+			num[pair<int, int>(2, 2)] = nVariant;
+		}
+
+		// output
+		PROTECT(rv_ans = NEW_LIST(3));
+		for (int i=0; i < 3; i++)
+			SET_ELEMENT(rv_ans, i, NEW_INTEGER(num.size()));
+		int i = 0;
+		for (auto it=num.begin(); it != num.end(); it++, i++)
+		{
+			INTEGER(VECTOR_ELT(rv_ans, 0))[i] = it->first.first;
+			INTEGER(VECTOR_ELT(rv_ans, 1))[i] = it->first.second;
+			INTEGER(VECTOR_ELT(rv_ans, 2))[i] = it->second;
+		}
+		UNPROTECT(1);
+
+	COREARRAY_CATCH
+}
+
 
 
 /// Get the info of bgen file
@@ -970,6 +1166,7 @@ COREARRAY_DLL_EXPORT void R_init_gds2bgen(DllInfo *info)
 	static R_CallMethodDef callMethods[] =
 	{
 		CALL(SEQ_BGEN_Info, 1),
+		CALL(SEQ_BGEN_Ploidy, 2),
 		CALL(SEQ_BGEN_Import, 7),
 		CALL(SEQ_BGEN_ExportBegin, 7),
 		CALL(SEQ_BGEN_ExportData, 7),

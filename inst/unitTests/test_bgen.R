@@ -22,18 +22,18 @@ library(gds2bgen)
     read.gdsn(index.gdsn(f, nm))
 }
 
-# write a bi-allelic bgen file without the bgen library (layout v1.2, no
-# compression, 8 bits); 'prob' is a list of variants, each is a matrix (2 x # of
+# write a bi-allelic bgen file without the bgen library (layout v1.2, 8 bits, no
+# compression or zlib); 'prob' is a list of variants, each is a matrix (2 x # of
 # samples) with integers (0..255), NA for missing; 'ploidy' (1 or 2) is a list of
 # the ploidy of each sample, the second row of 'prob' is not used if haploid
 .write_bgen <- function(fn, prob, phased,
-    ploidy=lapply(prob, function(p) rep(2L, ncol(p))))
+    ploidy=lapply(prob, function(p) rep(2L, ncol(p))), zlib=FALSE)
 {
     u <- function(x, n) as.raw(x %/% 256^(seq_len(n) - 1L) %% 256)
     s <- function(x, n) c(u(nchar(x), n), charToRaw(x))
     ns <- ncol(prob[[1L]])
     r <- c(u(20, 4L), u(20, 4L), u(length(prob), 4L), u(ns, 4L),
-        charToRaw("bgen"), u(8, 4L))
+        charToRaw("bgen"), u(8 + zlib, 4L))
     for (i in seq_along(prob))
     {
         p <- prob[[i]]
@@ -43,6 +43,8 @@ library(gds2bgen)
         b <- c(u(ns, 4L), u(2, 2L), u(min(z), 1L), u(max(z), 1L),
             as.raw(z + 128L*miss), as.raw(phased[i]), as.raw(8L),
             as.raw(p[rbind(TRUE, z == 2L)]))
+        if (zlib)
+            b <- c(u(length(b), 4L), memCompress(b, "gzip"))
         r <- c(r, s("", 2L), s(paste0("rs", i), 2L), s("1", 2L), u(i, 4L),
             u(2, 2L), s("A", 4L), s("G", 4L), u(length(b), 4L), b)
     }
@@ -196,6 +198,61 @@ test.info <- function()
     checkEquals(v$bits, 8L)
     checkEquals(c(v$ploidy.min, v$ploidy.max), c(2L, 2L))
     checkEquals(length(v$sample.id), 500L)
+}
+
+
+test.info.scan_ploidy <- function()
+{
+    # diploid only, the other components are not changed
+    v0 <- seqBGEN_Info(.bgen.fn(), verbose=FALSE)
+    v <- seqBGEN_Info(.bgen.fn(), scan.ploidy=TRUE, verbose=FALSE)
+    checkIdentical(v[names(v) != "ploidy"], v0)
+    checkEquals(v$ploidy, data.frame(min=2L, max=2L, num.variant=199L))
+    checkTrue(is.null(v0[["ploidy"]]))
+
+    # zstd and no compression
+    fn <- .to_gds(.bgen.fn())
+    for (s in c("zstd", "none"))
+    {
+        b <- .to_bgen(fn, prob.source="DS", compression=s)
+        v <- seqBGEN_Info(b, scan.ploidy=TRUE, verbose=FALSE)
+        checkEquals(v$ploidy, data.frame(min=2L, max=2L, num.variant=199L), s)
+        unlink(b)
+    }
+    unlink(fn)
+
+    # chromosome X: PAR1, non-PAR (haploid males), only males, PAR2
+    p <- matrix(0L, nrow=2L, ncol=6L)
+    f <- rep(2L, 6L); m <- c(1L, 1L, 1L, 2L, 2L, 2L); h <- rep(1L, 6L)
+    fn <- tempfile(fileext=".bgen")
+    for (z in c(FALSE, TRUE))
+    {
+        .write_bgen(fn, rep(list(p), 7L), phased=logical(7L),
+            ploidy=list(f, f, m, m, m, h, f), zlib=z)
+        v <- seqBGEN_Info(fn, verbose=FALSE)
+        checkEquals(c(v$ploidy.min, v$ploidy.max), c(2L, 2L), "the first variant")
+        v <- seqBGEN_Info(fn, scan.ploidy=TRUE, verbose=FALSE)
+        checkEquals(c(v$ploidy.min, v$ploidy.max), c(1L, 2L), "all variants")
+        checkEquals(v$ploidy, data.frame(min=c(1L, 1L, 2L), max=c(1L, 2L, 2L),
+            num.variant=c(1L, 3L, 3L)))
+        # a truncated file, the first variant is complete
+        r <- readBin(fn, "raw", file.size(fn))
+        for (n in length(r) - c(1L, 30L, 60L))
+        {
+            writeBin(r[seq_len(n)], fn)
+            e <- tryCatch(seqBGEN_Info(fn, scan.ploidy=TRUE, verbose=FALSE),
+                error=conditionMessage)
+            checkTrue(is.character(e) && grepl("truncated", e), "truncated")
+        }
+    }
+
+    # layout v1.1: always diploid
+    u <- function(x) writeBin(as.integer(x), raw(), endian="little")
+    writeBin(c(u(c(20, 20, 3, 5)), charToRaw("bgen"), u(4)), fn)
+    v <- seqBGEN_Info(fn, scan.ploidy=TRUE, verbose=FALSE)
+    checkEquals(v$layout, "v1.1")
+    checkEquals(v$ploidy, data.frame(min=2L, max=2L, num.variant=3L))
+    unlink(fn)
 }
 
 

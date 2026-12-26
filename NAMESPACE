@@ -1,6 +1,6 @@
 # Load the shared object
 useDynLib(gds2bgen,
-    SEQ_BGEN_Info, SEQ_BGEN_Import,
+    SEQ_BGEN_Info, SEQ_BGEN_Ploidy, SEQ_BGEN_Import,
     SEQ_BGEN_ExportBegin, SEQ_BGEN_ExportData, SEQ_BGEN_ExportEnd
 )
 
