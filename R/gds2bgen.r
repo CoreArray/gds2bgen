@@ -603,17 +603,25 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
         }, margin="by.variant", as.is="none", bsize=block.size)
 
     } else {  # GP, reconstruct full genotype probabilities, lossless
-        # seqBGEN2GDS stores GP without the ref-homozygous probability and with
-        # an '@data' length that does not match the stored rows, so SeqArray's
-        # decoder cannot read it; read the raw nodes directly instead.
+        # read the raw nodes directly, since the GDS files created by earlier
+        # versions of seqBGEN2GDS have an '@data' length that does not match the
+        # stored rows, and SeqArray's decoder cannot read them.
         gp_data <- read.gdsn(index.gdsn(f, "annotation/format/GP/data"))  # nSampAll x totalRows
         nSampAll <- length(SeqArray::seqGetFilter(f)$sample.sel)
         if (is.null(dim(gp_data))) dim(gp_data) <- c(nSampAll, length(gp_data)/nSampAll)
         # the raw node ignores the sample filter, so subset to the selected samples
         ssel <- which(SeqArray::seqGetFilter(f)$sample.sel)
         if (length(ssel) != nSampAll) gp_data <- gp_data[ssel, , drop=FALSE]
-        gp_len <- read.gdsn(index.gdsn(f, "annotation/format/GP/@data"))  # per-variant max length
-        rows_v <- ifelse(gp_len >= 2L, gp_len - 1L, gp_len)               # stored rows per variant
+        # stored rows per variant: 2 (het, alt-hom; from seqBGEN2GDS) or
+        # 3 (ref-hom, het, alt-hom; e.g., from seqVCF2GDS)
+        rows_v <- read.gdsn(index.gdsn(f, "annotation/format/GP/@data"))
+        if (sum(rows_v) != ncol(gp_data))
+        {
+            # earlier seqBGEN2GDS also counted the omitted ref-hom probability
+            rows_v <- ifelse(rows_v >= 2L, rows_v - 1L, rows_v)
+            if (sum(rows_v) != ncol(gp_data))
+                stop("Invalid 'annotation/format/GP/@data'.")
+        }
         col_end <- cumsum(rows_v)
         col_beg <- col_end - rows_v + 1L
         # raw indices of the selected variants, in ascending (output) order
@@ -625,7 +633,7 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
         {
             r <- sel[j]
             L <- rows_v[r]
-            m <- gp_data[, col_beg[r]:col_end[r], drop=FALSE]   # nSamp x L
+            m <- gp_data[, seq.int(col_beg[r], length.out=L), drop=FALSE]   # nSamp x L
             prob <- matrix(NaN, 3L, nSamp)
             if (L >= 2L)
             {
@@ -634,7 +642,7 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
                 prob[1L, ok] <- 1 - het[ok] - altp[ok]
                 prob[2L, ok] <- het[ok]
                 prob[3L, ok] <- altp[ok]
-            } else {
+            } else if (L == 1L) {
                 v <- m[, 1L]; ok <- !is.na(v)
                 prob[1L, ok] <- v[ok]
             }

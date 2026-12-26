@@ -5,6 +5,10 @@ CHANGES IN VERSION 0.9.7 (2026-12)
       probabilities to 'annotation/format/GP/@data'; previously `seqGetData()`
       failed or returned wrong probabilities for 'annotation/format/GP'
 
+    o bug fix: `seqGDS2BGEN()` exported wrong probabilities from the GDS files
+      storing all three genotype probabilities in GP (e.g., from
+      `seqVCF2GDS()`); GP created by earlier versions is still supported
+
     o fix the number of arguments in the registration of 'SEQ_BGEN_Import'
 
 
