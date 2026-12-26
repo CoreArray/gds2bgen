@@ -818,6 +818,10 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
                     {
                         het <- gp[, k+L-1L]; altp <- gp[, k+L]
                         ok <- !is.na(het) & !is.na(altp)
+                        # three zero probabilities for missing, e.g., from VCF;
+                        # no ref-hom probability to check if L is 2
+                        if (L == 3L)
+                            ok <- ok & !(gp[, k+1L] %in% 0 & het == 0 & altp == 0)
                         prob[1L, ok] <- 1 - het[ok] - altp[ok]
                         prob[2L, ok] <- het[ok]
                         prob[3L, ok] <- altp[ok]

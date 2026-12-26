@@ -535,6 +535,33 @@ test.export.GP_with_3_prob <- function()
 }
 
 
+test.export.GP_zero <- function()
+{
+    # three zeros for missing, but not for other GP with zeros
+    row <- function(i, s) paste("1", i, paste0("r", i), "A G . . . GT:GP",
+        paste0("0/0:", s[1L]), paste0("0/1:", s[2L]))
+    gds <- .vcf_gds(c(row(1L, c("0,0,0", "1,0,0")), row(2L, c("0,1,0", "0,0,0")),
+        "1 3 r3 A G . . . GT 0/0 0/1", row(4L, c(".,0,0", "0,0,1")),
+        row(5L, c("0,0,0", "0,0,0")), row(6L, c("0,.,0", "0.5,0.5,0"))))
+    ds <- cbind(c(NA, 0), c(1, NA), NA, c(0, 2), NA, c(NA, 0.5))
+    for (bs in c(1L, 1024L))
+    {
+        b <- .to_bgen(gds, bits=16L, block.size=bs)
+        g <- .to_gds(b, float.type="double")
+        .check_equal(ds, .node(g, "annotation/format/DS/data"), 1e-4, "GP")
+        unlink(c(b, g))
+    }
+    # with a sample filter
+    f <- seqOpen(gds)
+    seqSetFilter(f, sample.sel=2L, verbose=FALSE)
+    b <- .to_bgen(f, bits=16L)
+    seqClose(f)
+    g <- .to_gds(b, float.type="double")
+    .check_equal(ds[2L, ], .node(g, "annotation/format/DS/data"), 1e-4, "filter")
+    unlink(c(gds, b, g))
+}
+
+
 test.export.GP_phred <- function()
 {
     x <- cbind(c(0, 20, 40), c(30, 0, 30), c(50, 20, 0), c(0, 0, 0),

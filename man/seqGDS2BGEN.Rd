@@ -62,7 +62,10 @@ seqGDS2BGEN(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
     When \code{prob.source="GT"}, the integer genotype is written as a
     deterministic (0/1) probability for the called genotype.
 
-    Missing genotypes are written as missing probabilities in the bgen file.
+    Missing genotypes are written as missing probabilities in the bgen file. If
+    all of the three probabilities in GP are zero, it is a missing genotype when
+    \code{gp.scale="linear"}; while three zeros are equal probabilities when
+    \code{gp.scale="phred"}.
 }
 
 \value{
