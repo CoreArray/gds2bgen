@@ -49,8 +49,8 @@ seqBGEN_Info(bgen.fn=NULL, scan.ploidy=FALSE, verbose=TRUE)
 
 \references{
     \url{https://bitbucket.org/gavinband/bgen},
-    \url{http://bgenformat.org},
-    \url{https://github.com/zhengxwen/gds2bgen}
+    \url{http://www.bgenformat.org},
+    \url{https://github.com/CoreArray/gds2bgen}
 }
 \author{Xiuwen Zheng}
 \seealso{

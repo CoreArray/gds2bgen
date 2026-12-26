@@ -57,7 +57,7 @@ seqGDS2BGEN(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
 }
 
 \references{
-    \url{http://bgenformat.org}
+    \url{http://www.bgenformat.org}
 }
 \author{Xiuwen Zheng}
 \seealso{

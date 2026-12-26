@@ -7,14 +7,14 @@ gds2bgen: Format Conversion Between BGEN and GDS
 
 ## Description
 
-This package provides functions for format conversion from [bgen](http://bgenformat.org) files to [SeqArray GDS](https://github.com/zhengxwen/SeqArray) files.
+This package provides functions for format conversion from [bgen](http://www.bgenformat.org) files to [SeqArray GDS](https://github.com/zhengxwen/SeqArray) files.
 
 * gds2bgen has been moved to https://github.com/CoreArray/gds2bgen from https://github.com/zhengxwen/gds2bgen since Feb 2025.
 
 
 ## Version
 
-v0.9.4
+v0.9.7
 
 
 ## Package Maintainer
@@ -24,7 +24,7 @@ Dr. Xiuwen Zheng ([zhengx@u.washington.edu](zhengx@u.washington.edu))
 
 ## Installation
 
-Requires R (≥ v3.5.0), [gdsfmt](http://www.bioconductor.org/packages/gdsfmt) (≥ v1.20.0), [SeqArray](http://www.bioconductor.org/packages/SeqArray) (≥ v1.24.0)
+Requires R (≥ v3.5.0), [gdsfmt](http://www.bioconductor.org/packages/gdsfmt) (≥ v1.24.0), [SeqArray](http://www.bioconductor.org/packages/SeqArray) (≥ v1.24.0)
 
 * Installation from Github:
 ```R

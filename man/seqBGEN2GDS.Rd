@@ -92,7 +92,7 @@ seqBGEN2GDS(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
 
 \references{
     \url{https://bitbucket.org/gavinband/bgen},
-    \url{http://bgenformat.org}
+    \url{http://www.bgenformat.org}
 }
 \author{Xiuwen Zheng}
 \seealso{
