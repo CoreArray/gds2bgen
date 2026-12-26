@@ -188,6 +188,29 @@ test.padded_data_block <- function()
 }
 
 
+test.corrupted_file <- function()
+{
+    # an error instead of terminating the R session
+    gds.fn <- .to_gds(.bgen.fn(), prob=TRUE)
+    out.fn <- tempfile(fileext=".bgen")
+    on.exit(unlink(c(gds.fn, out.fn)))
+    for (z in c("zlib", "zstd"))
+    {
+        fn <- .to_bgen(gds.fn, compression=z)
+        r <- readBin(fn, "raw", file.size(fn))
+        unlink(fn)
+        n <- length(r)
+        # truncated in the last variant & in the middle, and overwritten bytes
+        v <- r; v[seq.int(n %/% 2L, length.out=400L)] <- as.raw(0L)
+        for (x in list(r[seq_len(n-100L)], r[seq_len(n %/% 2L)], v))
+        {
+            writeBin(x, out.fn)
+            checkException(.to_gds(out.fn), z, silent=TRUE)
+        }
+    }
+}
+
+
 test.import <- function()
 {
     ref <- .decode_bgen(.bgen.fn())

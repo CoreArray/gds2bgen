@@ -36,24 +36,13 @@ The `install_github()` approach requires that you build from source, i.e. `make`
 Or manually intall the package
 ```sh
 git clone https://github.com/CoreArray/gds2bgen
-cd gds2bgen/src
-unzip bgen_v1.1.8.zip
-cd bgen_v1.1.8
-python ./waf configure
-python ./waf
-cp build/libbgen.a ..
-cp build/3rd_party/zstd-1.1.0/libzstd.a ..
-rm -rf build
-sleep 1; touch ../libbgen.a
-cd ../../..
 R CMD INSTALL gds2bgen
 ```
 
 
 ## Copyright Notice
 
-This package includes the sources of the bgen library (https://enkre.net/cgi-bin/code/bgen/dir?ci=trunk), Boost (the C++
-libraries, https://www.boost.org) and Zstandard (https://zstd.net).
+This package includes the sources of the bgen library (https://enkre.net/cgi-bin/code/bgen/dir?ci=trunk) and Zstandard (https://zstd.net).
 
 
 ## Citations for GDS
@@ -69,7 +58,7 @@ Zheng X, Gogarten S, Lawrence M, Stilp A, Conomos M, Weir BS, Laurie C, Levine D
 library(gds2bgen)
 
 seqBGEN_Info()  # bgen library version
-## "bgen_lib_v1.1.8"
+## "bgen_lib_v1.2.0"
 
 bgen_fn <- system.file("extdata", "example.8bits.bgen", package="gds2bgen")
 # or bgen_fn <- "your_bgen_file.bgen"

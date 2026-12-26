@@ -8,13 +8,20 @@ Imports: SeqArray (>= 1.24.0)
 LinkingTo: gdsfmt
 Suggests: parallel, digest, crayon, RUnit, knitr, BiocGenerics
 Authors@R: c(person("Xiuwen", "Zheng", role=c("aut", "cre"),
-    email="zhengx@u.washington.edu", comment=c(ORCID="0000-0002-1390-0708")))
+    email="zhengx@u.washington.edu", comment=c(ORCID="0000-0002-1390-0708")),
+    person("Gavin", "Band", role=c("ctb", "cph"),
+    comment="for the included bgen sources"),
+    person("Yann", "Collet", role=c("ctb", "cph"),
+    comment="for the included Zstandard sources"),
+    person("Facebook, Inc.", role="cph",
+    comment="for the included Zstandard sources"))
 Description: Provides functions for the format conversion from bgen files to
     SeqArray GDS files, and from GDS files back to bgen files.
 License: GPL-3
 SystemRequirements: C++11
-Copyright: This package includes the sources of the bgen library, Boost
-    (the C++ libraries) and Zstandard.
+Copyright: This package includes the sources of the bgen library written by
+    Gavin Band (Boost Software License 1.0), and Zstandard written by Yann
+    Collet, Facebook, Inc. (BSD license).
 VignetteBuilder: knitr
 BugReports: http://github.com/zhengxwen/gds2bgen/issues
 URL: http://github.com/zhengxwen/gds2bgen

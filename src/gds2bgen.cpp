@@ -37,8 +37,8 @@ using namespace CoreArray;
 using namespace genfile;
 
 
-// defined in bgen_v1.1.8/wscript
-static const char *bgen_version = "bgen_lib_v1.1.8";
+// see BGEN_DIR in Makevars
+static const char *bgen_version = "bgen_lib_v1.2.0";
 
 // The ProbSetter structure is from bgen_to_vcf.cpp
 // ProbSetter is a callback object appropriate for passing to bgen::read_genotype_data_block() or

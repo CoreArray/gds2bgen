@@ -2,48 +2,36 @@
 ###                          gds2bgen                            ###
 ###                                                              ###
 
-# download the bgen library from
-# https://enkre.net/cgi-bin/code/bgen/dir?ci=release
-BGEN_DIR = bgen_v1.1.8
+# bgen library v1.2.0 (2024-09-22, check-in 78cf9c9636), downloaded from
+# https://enkre.net/cgi-bin/code/bgen
+# Only the source files used by gds2bgen are included (no boost and sqlite), and
+# <cassert> is replaced by "genfile/assert.hpp" to throw an exception instead
+BGEN_DIR = bgen_v1.2.0
+ZSTD_DIR = $(BGEN_DIR)/3rd_party/zstd-1.1.0/lib
 
 # additional preprocessor options
 # -DHAVE_ZLIB enables the compressed-block writer in the header-only bgen API
 # (genfile/bgen/bgen.hpp); without it the GDS->BGEN compression path is disabled.
-PKG_CPPFLAGS = -I$(BGEN_DIR)/genfile/include -I$(BGEN_DIR)/3rd_party/zstd-1.1.0/lib -DHAVE_ZLIB=1
+PKG_CPPFLAGS = -I$(BGEN_DIR)/genfile/include -I$(ZSTD_DIR) -I$(ZSTD_DIR)/common -DHAVE_ZLIB=1
+
+# hide the symbols of the bundled zstd, otherwise they could be replaced by the
+# system zstd library that R links to (e.g., on Linux)
+PKG_CFLAGS = $(C_VISIBILITY)
 
 # to set flags for the linker
-PKG_LIBS = libbgen.a libzstd.a
+PKG_LIBS = -lz
 
 # using C++11
 CXX_STD = CXX11
 
-SOURCES = R_gds2bgen.c gds2bgen.cpp
-OBJECTS = R_gds2bgen.o gds2bgen.o
+BGEN_OBJ = $(BGEN_DIR)/src/bgen.o $(BGEN_DIR)/src/MissingValue.o \
+	$(BGEN_DIR)/src/zlib.o
 
-# detect Python version (prefers python3, then python2)
-PYTHON := $(shell command -v python3 || command -v python2 || echo "python")
+ZSTD_OBJ = $(ZSTD_DIR)/common/zstd_common.o $(ZSTD_DIR)/common/entropy_common.o \
+	$(ZSTD_DIR)/common/fse_decompress.o $(ZSTD_DIR)/common/xxhash.o \
+	$(ZSTD_DIR)/decompress/huf_decompress.o \
+	$(ZSTD_DIR)/decompress/zstd_decompress.o \
+	$(ZSTD_DIR)/compress/fse_compress.o $(ZSTD_DIR)/compress/huf_compress.o \
+	$(ZSTD_DIR)/compress/zstd_compress.o
 
-
-all: $(BGEN_DIR) $(SHLIB)
-
-$(BGEN_DIR):
-	unzip $(BGEN_DIR).zip
-
-$(SHLIB): libbgen.a libzstd.a
-
-
-libbgen.a: $(BGEN_DIR)
-	@echo "Python: $(PYTHON)"
-	@echo "CC = ${CC}"
-	@echo "CXX = ${CXX}"
-	cd $(BGEN_DIR) && $(PYTHON) ./waf configure --check-c-compiler="${CC}" --check-cxx-compiler="${CXX}" && $(PYTHON) ./waf
-	cp -f $(BGEN_DIR)/build/libbgen.a .
-	cp -f $(BGEN_DIR)/build/3rd_party/zstd-1.1.0/libzstd.a .
-	rm -rf $(BGEN_DIR)/build
-
-
-clean:
-	rm -f $(OBJECTS)
-	rm -f libbgen.a
-	rm -f libzstd.a
-	rm -rf $(BGEN_DIR)
+OBJECTS = R_gds2bgen.o gds2bgen.o $(BGEN_OBJ) $(ZSTD_OBJ)
