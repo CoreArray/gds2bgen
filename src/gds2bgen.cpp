@@ -315,6 +315,24 @@ inline static bool StrCaseCmp(const char *prefix, const char *txt, size_t nmax)
 }
 
 
+/// Skip a genotype data block by seeking, without reading its content.
+/// bgen::ignore_genotype_data_block() reads the whole block, and it assumes a
+/// wrong size for the uncompressed blocks of layout v1.2
+static void skip_genotype_data_block(istream &stream, const bgen::Context &context)
+{
+	// the block size, see bgen::read_genotype_data_block()
+	uint32_t size = 0;
+	if ((context.flags & bgen::e_Layout) == bgen::e_Layout2 ||
+		(context.flags & bgen::e_CompressedSNPBlocks) != bgen::e_NoCompression)
+	{
+		bgen::read_little_endian_integer(stream, &size);
+	} else {
+		size = 6 * context.number_of_samples;
+	}
+	stream.seekg(size, ios::cur);
+}
+
+
 /// Get the info of bgen file
 COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Info(SEXP bgen_fn)
 {
@@ -499,7 +517,7 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 				[&alleles](size_t n) { alleles.resize(n); },
 				[&alleles](size_t i, string const& allele) { alleles.at(i) = allele; }
 			);
-			bgen::ignore_genotype_data_block(m_stream, m_context);
+			skip_genotype_data_block(m_stream, m_context);
 		}
 		// the number of variants computed
 		if (count < 0)
