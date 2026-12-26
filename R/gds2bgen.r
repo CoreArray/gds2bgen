@@ -592,6 +592,10 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
             dim=c(3L, nSamp, k))
     }
 
+    # the number of variants in a block, limited by 'block.size' and no more than
+    # 256MB for the matrix with n rows per variant
+    .bsize <- function(n) max(as.integer(min(block.size, 2^28 / (8*n))), 1L)
+
     # flush a block of variants to the bgen file
     .flush <- function(prob, k)
     {
@@ -608,7 +612,7 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
             x <- as.matrix(x)            # nSamp x k
             k <- ncol(x)
             .flush(.ds2prob(x, k), k)
-        }, margin="by.variant", as.is="none", bsize=block.size)
+        }, margin="by.variant", as.is="none", bsize=.bsize(3*nSamp))
 
     } else if (prob.source == "GT") {
         SeqArray::seqBlockApply(f, varnm, function(x) {
@@ -617,7 +621,7 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
             cnt <- x[1L,,] + x[2L,,]     # nSamp x k
             dim(cnt) <- c(nSamp, k)
             .flush(.cnt2prob(cnt, k), k)
-        }, margin="by.variant", as.is="none", bsize=block.size)
+        }, margin="by.variant", as.is="none", bsize=.bsize(3*nSamp))
 
     } else {  # GP, reconstruct full genotype probabilities, lossless
         # read the raw nodes directly, since the GDS files created by earlier
@@ -644,10 +648,7 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
         if (length(sel) != nVar)
             stop("Internal: variant selection does not match the GP data.")
 
-        # the number of variants read at a time, no more than 256MB in memory
-        bsize <- min(block.size, 2^28 / (8 * nSampAll * max(rows_v, 1L)))
-        bsize <- max(as.integer(bsize), 1L)
-
+        bsize <- .bsize(nSampAll * max(rows_v, 1L))
         for (st in seq.int(1L, nVar, by=bsize))
         {
             ii <- sel[seq.int(st, min(st + bsize - 1L, nVar))]

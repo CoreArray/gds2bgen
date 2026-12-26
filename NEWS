@@ -17,7 +17,8 @@ CHANGES IN VERSION 0.9.7 (2026-12)
       fails on uncompressed bgen files of layout v1.2
 
     o `seqGDS2BGEN()` reads GP block by block instead of loading the whole GP
-      matrix into memory
+      matrix into memory, and limits the block size of GP, DS and GT according
+      to the number of samples
 
     o `seqBGEN2GDS()` checks whether the installed gdsfmt supports 'sp.real8u'
       and 'sp.real16u' instead of relying on its version number, and gives a

@@ -30,9 +30,9 @@ seqGDS2BGEN(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
     \item{sample.id}{\code{NULL} to write the sample IDs stored in the GDS file;
         a character vector to use user-defined sample IDs; or \code{FALSE} to
         write an anonymized bgen file without a sample identifier block}
-    \item{block.size}{the number of variants processed in each block; when
-        \code{prob.source="GP"}, fewer variants are read at a time if needed to
-        limit the memory usage}
+    \item{block.size}{the maximum number of variants processed in each block;
+        fewer variants are used if there are many samples, to limit the memory
+        usage}
     \item{verbose}{if \code{TRUE}, show information}
 }
 

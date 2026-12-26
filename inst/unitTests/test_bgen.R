@@ -339,6 +339,37 @@ test.export.DS_GT <- function()
 }
 
 
+test.export.DS_GT_block <- function()
+{
+    # DS and GT are processed block by block, with the sample and variant filters
+    fn <- .to_gds(.bgen.fn(), float.type="double", geno=TRUE)
+    gt <- .seqget(fn, "genotype")
+    ref <- list(DS=.node(fn, "annotation/format/DS/data"), GT=gt[1L,,] + gt[2L,,])
+    for (s in names(ref))
+    {
+        for (i in list(1:199, c(1L, 3L, 4L, 5L, 90L, 198L, 199L), 199L))
+        {
+            for (j in list(1:500, c(2L, 7L, 400L)))
+            {
+                for (n in c(1L, 3L, 1024L))
+                {
+                    f <- seqOpen(fn)
+                    seqSetFilter(f, sample.sel=j, variant.sel=i, verbose=FALSE)
+                    b <- .to_bgen(f, prob.source=s, bits=16L, block.size=n)
+                    seqClose(f)
+                    g <- .to_gds(b, float.type="double")
+                    .check_equal(ref[[s]][j, i], .node(g,
+                        "annotation/format/DS/data"), 1e-4,
+                        sprintf("%s, block.size=%d", s, n))
+                    unlink(c(b, g))
+                }
+            }
+        }
+    }
+    unlink(fn)
+}
+
+
 test.start_count <- function()
 {
     # the skipped variants, for each type of data block
