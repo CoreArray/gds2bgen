@@ -30,9 +30,9 @@ seqBGEN2GDS(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
         single-precision floating-point numbers (dense matrix);
         "double": double-precision floating-point numbers (dense matrix);
         "sp.real8u": use sp.real8u for sparse matrix (8-bit unsigned packed
-        real numbers, requiring gdsfmt >= v1.49.9);
+        real numbers, an error if not supported by the installed gdsfmt);
         "sp.real16u": use sp.real16u for sparse matrix (16-bit unsigned packed
-        real numbers, requiring gdsfmt >= v1.49.9);
+        real numbers, an error if not supported by the installed gdsfmt);
         "sp.real32": single-precision sparse matrix;
         "sp.real64": double-precision sparse matrix}
     \item{geno}{if TRUE, store integer genotypes}

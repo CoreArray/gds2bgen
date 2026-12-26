@@ -25,6 +25,19 @@
 
 tm <- function() strftime(Sys.time(), "%Y-%m-%d %H:%M:%S")
 
+# whether the installed gdsfmt supports the storage type, by creating a node in
+# a temporary file (the version number of gdsfmt is not sufficient)
+.support_storage <- function(storage, ...)
+{
+    fn <- tempfile(fileext=".gds")
+    f <- createfn.gds(fn)
+    on.exit({ closefn.gds(f); unlink(fn, force=TRUE) })
+    tryCatch({
+        add.gdsn(f, "x", c(0, 1), storage=storage, ...)
+        TRUE
+    }, error=function(e) FALSE)
+}
+
 
 #############################################################
 # Get bgen file information
@@ -86,10 +99,11 @@ seqBGEN2GDS <- function(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
     float.type <- match.arg(float.type)
     if (float.type %in% c("sp.real8u", "sp.real16u"))
     {
-        if (packageVersion("gdsfmt") < "1.49.9")
+        if (!.support_storage(float.type, scale=1/127))
         {
-            stop("float.type='", float.type, "' requires gdsfmt (>= 1.49.9), ",
-                "but gdsfmt v", packageVersion("gdsfmt"), " is installed.")
+            stop("float.type='", float.type, "' is not supported by the installed ",
+                "gdsfmt (v", packageVersion("gdsfmt"), "), please use another ",
+                "'float.type', e.g., 'packed8'.")
         }
     }
     if (is.character(storage.option))
