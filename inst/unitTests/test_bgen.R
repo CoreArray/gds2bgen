@@ -27,7 +27,8 @@ library(gds2bgen)
 # samples) with integers (0..255), NA for missing; 'ploidy' (1 or 2) is a list of
 # the ploidy of each sample, the second row of 'prob' is not used if haploid
 .write_bgen <- function(fn, prob, phased,
-    ploidy=lapply(prob, function(p) rep(2L, ncol(p))), zlib=FALSE)
+    ploidy=lapply(prob, function(p) rep(2L, ncol(p))), zlib=FALSE,
+    chr=rep("1", length(prob)))
 {
     u <- function(x, n) as.raw(x %/% 256^(seq_len(n) - 1L) %% 256)
     s <- function(x, n) c(u(nchar(x), n), charToRaw(x))
@@ -45,7 +46,7 @@ library(gds2bgen)
             as.raw(p[rbind(TRUE, z == 2L)]))
         if (zlib)
             b <- c(u(length(b), 4L), memCompress(b, "gzip"))
-        r <- c(r, s("", 2L), s(paste0("rs", i), 2L), s("1", 2L), u(i, 4L),
+        r <- c(r, s("", 2L), s(paste0("rs", i), 2L), s(chr[i], 2L), u(i, 4L),
             u(2, 2L), s("A", 4L), s("G", 4L), u(length(b), 4L), b)
     }
     writeBin(r, fn)
@@ -663,6 +664,23 @@ test.ignore_chr_prefix <- function()
             unlink(fn)
         }
     }
+
+    # remove all prefixes, but the chromosome should not be empty
+    p <- matrix(0L, nrow=2L, ncol=3L)
+    bgen.fn <- tempfile(fileext=".bgen")
+    chr <- c("chr01", "CHR0", "0", "00", "chrX", "chr", "10", "001", "chr10_alt")
+    .write_bgen(bgen.fn, rep(list(p), length(chr)), phased=logical(length(chr)),
+        chr=chr)
+    v <- c("1", "0", "0", "0", "X", "chr", "10", "1", "10_alt")
+    for (s in list(c("chr", "0"), c("0", "chr"), c("", "0", "chr")))
+    {
+        fn <- .to_gds(bgen.fn, ignore.chr.prefix=s)
+        checkIdentical(.node(fn, "chromosome"), v, paste(s, collapse=","))
+        unlink(fn)
+    }
+    fn <- .to_gds(bgen.fn, ignore.chr.prefix="")
+    checkIdentical(.node(fn, "chromosome"), chr, "no prefix")
+    unlink(c(bgen.fn, fn))
 }
 
 

@@ -323,6 +323,23 @@ inline static bool StrCaseCmp(const char *prefix, const char *txt, size_t nmax)
 }
 
 
+/// Remove the prefixes from the chromosome until none of them matches, e.g.,
+/// "chr01" => "1"; but never return an empty string, e.g., "0" => "0"
+static void remove_chr_prefix(string &chr, const vector<const char *> &prefix)
+{
+	for (size_t i=0; i < prefix.size(); )
+	{
+		const size_t n = strlen(prefix[i]);
+		if (n > 0 && n < chr.size() && StrCaseCmp(prefix[i], chr.c_str(), chr.size()))
+		{
+			chr.erase(0, n);
+			i = 0;  // check all prefixes again
+		} else
+			i ++;
+	}
+}
+
+
 /// Skip a genotype data block by seeking, without reading its content.
 /// bgen::ignore_genotype_data_block() reads the whole block, and it assumes a
 /// wrong size for the uncompressed blocks of layout v1.2
@@ -756,7 +773,10 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 		// chromosome coding prefix
 		vector<const char *> ChrPref;
 		for (size_t i=0; i < Rf_length(ChrPrefix); i++)
-			ChrPref.push_back(CHAR(STRING_ELT(ChrPrefix, i)));
+		{
+			const char *s = CHAR(STRING_ELT(ChrPrefix, i));
+			if (*s) ChrPref.push_back(s);  // an empty prefix has no effect
+		}
 
 		// skip
 		for (int idx=1; idx < start; idx++)
@@ -802,15 +822,7 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 			GDS_Array_AppendData(varIdx, 1, &I32, svInt32);
 
 			// chromosome
-			vector<const char *>::iterator ps;
-			for (ps=ChrPref.begin(); ps != ChrPref.end(); ps++)
-			{
-				if (StrCaseCmp(*ps, chr.c_str(), chr.size()))
-				{
-					chr.erase(0, strlen(*ps));
-					break;
-				}
-			}
+			remove_chr_prefix(chr, ChrPref);
 			GDS_Array_AppendData(varChr, 1, &chr, svStrUTF8);
 
 			// position

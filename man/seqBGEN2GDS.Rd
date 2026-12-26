@@ -42,7 +42,10 @@ seqBGEN2GDS(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
         i.e., prob of heterozygous geno, prob of homozygous alternative allele}
     \item{ignore.chr.prefix}{a vector of character, indicating the prefix of
         chromosome which should be ignored, e.g., \code{"chr"}; it is not
-        case-sensitive}
+        case-sensitive. The prefixes are removed until none of them matches,
+        e.g., "chr01" is converted to "1" by default, but the chromosome is never
+        empty, e.g., "0" is not changed; use \code{""} to keep the original
+        chromosome}
     \item{start}{the starting variant if importing part of the bgen file, between
         1 and the total number of variants}
     \item{count}{the number of variants if importing part of the bgen file, -1

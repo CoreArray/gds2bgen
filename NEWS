@@ -50,6 +50,10 @@ CHANGES IN VERSION 0.9.7 (2026-12)
       non-PAR region of chromosome X; only the first variant is checked by
       default
 
+    o `seqBGEN2GDS()` removes all of the prefixes in 'ignore.chr.prefix' from the
+      chromosome, e.g., "chr01" is converted to "1" instead of "01"; chromosome
+      "0" is kept, previously it was converted to an empty string
+
     o bug fix: the paths of bgen files with "~" are supported
 
     o a corrupted or truncated bgen file results in an error: previously, the R
