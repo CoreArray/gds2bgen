@@ -60,6 +60,11 @@ CHANGES IN VERSION 0.9.7 (2026-12)
       dosage (e.g., GDS files from VCF files with no DS in some variants); these
       variants are written as missing with a warning
 
+    o new argument 'gp.scale' in `seqGDS2BGEN()`: `gp.scale="phred"` converts the
+      phred-scaled GP (e.g., VCF v4.2) to genotype probabilities; previously,
+      wrong probabilities were exported from the phred-scaled GP without an
+      error, and it is an error now if GP is not between 0 and 1 by default
+
     o a corrupted or truncated bgen file results in an error: previously, the R
       session was terminated if the file is compressed, and wrong data were
       imported without an error if an uncompressed file is truncated in the last

@@ -8,7 +8,7 @@
 \usage{
 seqGDS2BGEN(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
     bits=8L, compression=c("zlib", "zstd", "none"), sample.id=NULL,
-    block.size=1024L, verbose=TRUE)
+    gp.scale=c("linear", "phred"), block.size=1024L, verbose=TRUE)
 }
 
 \arguments{
@@ -30,6 +30,10 @@ seqGDS2BGEN(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
     \item{sample.id}{\code{NULL} to write the sample IDs stored in the GDS file;
         a character vector to use user-defined sample IDs; or \code{FALSE} to
         write an anonymized bgen file without a sample identifier block}
+    \item{gp.scale}{the scale of \code{"annotation/format/GP"}, used only when the
+        probabilities are from GP: \code{"linear"} (default) for the
+        probabilities between 0 and 1, or \code{"phred"} for the phred-scaled
+        probabilities; see Details}
     \item{block.size}{the maximum number of variants processed in each block;
         fewer variants are used if there are many samples, to limit the memory
         usage}
@@ -39,6 +43,14 @@ seqGDS2BGEN(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
 \details{
     Only bi-allelic, diploid variants are supported, mirroring the bi-allelic
     limitation of the import path; multiallelic sites should be split first.
+
+    GP is defined as the phred-scaled genotype posterior probabilities in the
+    VCF specification v4.2, and as the probabilities between 0 and 1 since v4.3,
+    but many programs store the probabilities between 0 and 1 in VCF v4.2 files.
+    The scale is not detected automatically: it is an error if any GP is not
+    between 0 and 1 when \code{gp.scale="linear"}. When \code{gp.scale="phred"},
+    the three phred-scaled values \eqn{x_i} of a sample are converted to the
+    probabilities \eqn{10^{-x_i/10}}, normalized to sum to one.
 
     When \code{prob.source="DS"}, the alternate allele dosage \eqn{d \in [0, 2]}
     is mapped deterministically to genotype probabilities that reproduce the

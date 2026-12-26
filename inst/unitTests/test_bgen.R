@@ -143,7 +143,7 @@ library(gds2bgen)
 }
 
 # a SeqArray file with three genotype probabilities (ref-hom, het, alt-hom)
-.vcf_gds <- function()
+.vcf_gds <- function(rows=NULL)
 {
     vcf.fn <- tempfile(fileext=".vcf")
     on.exit(unlink(vcf.fn))
@@ -152,6 +152,7 @@ library(gds2bgen)
         "1 15 r2 A G . . . GT 0/0 0/1",              # no GP
         "1 20 r3 C T . . . GT:GP 1/1:0,0,1 0/0:1,0,0",
         "1 30 r4 C T . . . GT:GP 0/1:0.2,0.6,0.2 ./.:.,.,.")
+    if (!is.null(rows)) s <- c(s[1L], rows)
     writeLines(c("##fileformat=VCFv4.2",
         '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">',
         '##FORMAT=<ID=GP,Number=G,Type=Float,Description="Probabilities">',
@@ -502,6 +503,67 @@ test.export.GP_with_3_prob <- function()
     g <- .to_gds(b, float.type="double")
     .check_equal(ds[2L, c(1L, 3L)], .node(g, "annotation/format/DS/data"))
     unlink(c(fn, b, g))
+}
+
+
+test.export.GP_phred <- function()
+{
+    x <- cbind(c(0, 20, 40), c(30, 0, 30), c(50, 20, 0), c(0, 0, 0),
+        c(0, 0.5, 0.9), c(12, 10, 400))    # 3 x 6, two samples per variant
+    p <- apply(10^(-x/10), 2L, function(v) v / sum(v))
+    ds <- matrix(p[2L, ] + 2*p[3L, ], nrow=2L)
+    s <- apply(x, 2L, paste, collapse=",")
+    row <- function(i, s) paste("1", i, paste0("r", i), "A G . . . GT:GP",
+        paste0("0/0:", s[1L]), paste0("0/1:", s[2L]))
+    err <- function(...) tryCatch(seqGDS2BGEN(..., verbose=FALSE),
+        error=conditionMessage)
+
+    # the second variant has no GP, the last one has a missing value
+    gds <- .vcf_gds(c(row(1L, s[1:2]), "1 2 r2 A G . . . GT 0/0 0/1",
+        row(3L, s[3:4]), row(4L, s[5:6]), row(5L, c(s[1L], ".,.,."))))
+    v <- cbind(ds[, 1L], NA, ds[, 2:3], c(ds[1L], NA))
+    for (bs in c(1L, 2L, 1024L))
+    {
+        b <- .to_bgen(gds, gp.scale="phred", bits=16L, block.size=bs)
+        g <- .to_gds(b, float.type="double")
+        .check_equal(v, .node(g, "annotation/format/DS/data"), 1e-4, "phred")
+        unlink(c(b, g))
+    }
+    # with a sample and variant filter
+    f <- seqOpen(gds)
+    seqSetFilter(f, sample.sel=2L, variant.sel=c(3L, 5L), verbose=FALSE)
+    b <- .to_bgen(f, gp.scale="phred", bits=16L)
+    g <- .to_gds(b, float.type="double")
+    .check_equal(v[2L, c(3L, 5L)], .node(g, "annotation/format/DS/data"), 1e-4)
+    seqClose(f)
+    unlink(c(b, g))
+    # show the scale of GP
+    b <- tempfile(fileext=".bgen")
+    s <- capture.output(seqGDS2BGEN(gds, b, gp.scale="phred"))
+    checkTrue(any(grepl("GP scale: phred", s, fixed=TRUE)))
+    unlink(b)
+    # an error by default, no output file
+    m <- err(gds, b)
+    checkTrue(grepl("variant.id: 1. .*gp.scale=\"phred\"", m), m)
+    checkTrue(!file.exists(b))
+    unlink(gds)
+
+    # only the ref-hom value is out of range, and in the second variant
+    gds <- .vcf_gds(c(row(1L, c("1,0,0", "0,1,0")), row(2L, c("0,1,0", "30,0,1"))))
+    m <- err(gds, b)
+    checkTrue(grepl("variant.id: 2.", m, fixed=TRUE), m)
+    unlink(c(gds, b))
+    # negative values, e.g., log10-scaled
+    gds <- .vcf_gds(row(1L, c("-0.01,-1.5,-3", "-2,-0.01,-2")))
+    checkTrue(grepl("between 0 and 1", err(gds, b)))
+    checkTrue(grepl("negative", err(gds, b, gp.scale="phred")))
+    unlink(gds)
+    # two values per sample from seqBGEN2GDS()
+    gds <- .to_gds(.bgen.fn(), prob=TRUE)
+    m <- err(gds, b, gp.scale="phred")
+    checkTrue(grepl("three values", m), m)
+    checkTrue(!file.exists(b))
+    unlink(gds)
 }
 
 

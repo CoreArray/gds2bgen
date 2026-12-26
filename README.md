@@ -121,7 +121,8 @@ seqGDS2BGEN("example.gds", "out.bgen",
     prob.source="auto",    # "GP" (lossless), "DS" (dosage-derived) or "GT" (hard call);
                            # "auto" prefers GP, then DS, then GT
     bits=8,                # number of bits per probability
-    compression="zlib"     # "zlib", "zstd" or "none"
+    compression="zlib",    # "zlib", "zstd" or "none"
+    gp.scale="linear"      # "linear" (GP between 0 and 1) or "phred" (phred-scaled GP)
 )
 
 seqBGEN_Info("out.bgen")

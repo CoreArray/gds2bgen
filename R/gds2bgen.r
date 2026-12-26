@@ -525,13 +525,14 @@ seqBGEN2GDS <- function(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
 
 seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
     bits=8L, compression=c("zlib", "zstd", "none"), sample.id=NULL,
-    block.size=1024L, verbose=TRUE)
+    gp.scale=c("linear", "phred"), block.size=1024L, verbose=TRUE)
 {
     # check
     stopifnot(is.character(out.fn), length(out.fn)==1L, !is.na(out.fn))
     out.fn <- path.expand(out.fn)
     prob.source <- match.arg(prob.source)
     compression <- match.arg(compression)
+    gp.scale <- match.arg(gp.scale)
     stopifnot(is.numeric(bits), length(bits)==1L, bits>=1L, bits<=32L)
     bits <- as.integer(bits)
     stopifnot(is.numeric(block.size), length(block.size)==1L, block.size>=1L)
@@ -617,6 +618,83 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
         }
     }
 
+    if (prob.source == "GP")
+    {
+        # read the raw nodes directly, since the GDS files created by earlier
+        # versions of seqBGEN2GDS have an '@data' length that does not match the
+        # stored rows, and SeqArray's decoder cannot read them.
+        gp_node <- index.gdsn(f, "annotation/format/GP/data")   # nSampAll x totalRows
+        flt <- SeqArray::seqGetFilter(f)
+        nSampAll <- length(flt$sample.sel)
+        nRow <- prod(objdesp.gdsn(gp_node)$dim) / nSampAll
+        # stored rows per variant: 2 (het, alt-hom; from seqBGEN2GDS) or
+        # 3 (ref-hom, het, alt-hom; e.g., from seqVCF2GDS)
+        rows_v <- read.gdsn(index.gdsn(f, "annotation/format/GP/@data"))
+        if (sum(rows_v) != nRow)
+        {
+            # earlier seqBGEN2GDS also counted the omitted ref-hom probability
+            rows_v <- ifelse(rows_v >= 2L, rows_v - 1L, rows_v)
+            if (sum(rows_v) != nRow)
+                stop("Invalid 'annotation/format/GP/@data'.")
+        }
+        col_beg <- cumsum(rows_v) - rows_v + 1L
+        # raw indices of the selected samples & variants (in the output order)
+        ssel <- which(flt$sample.sel)
+        sel <- which(flt$variant.sel)
+        if (length(sel) != nVar)
+            stop("Internal: variant selection does not match the GP data.")
+
+        # an example of the variants for the error message
+        .eg <- function(i)
+            paste0("e.g., variant.id: ", read.gdsn(index.gdsn(f, "variant.id"),
+                start=i, count=1L), ".")
+        if (gp.scale == "phred")
+        {
+            i <- sel[!(rows_v[sel] %in% c(0L, 3L))]
+            if (length(i))
+            {
+                stop("gp.scale=\"phred\" requires three values per sample in ",
+                    "'annotation/format/GP', ", .eg(i[1L]))
+            }
+        }
+
+        # read GP of consecutive variants (nSamp x # of rows), and check the range
+        .read_gp <- function(run)
+        {
+            n <- sum(rows_v[run])
+            gp <- if (n > 0L)
+                read.gdsn(gp_node, start=c(1L, col_beg[run[1L]]), count=c(-1L, n))
+            else
+                numeric()
+            gp <- as.matrix(gp)    # could be a sparse matrix
+            dim(gp) <- c(nSampAll, n)
+            # the raw node ignores the sample filter
+            if (length(ssel) != nSampAll) gp <- gp[ssel, , drop=FALSE]
+            # allow for rounding errors
+            bad <- gp < -0.01
+            if (gp.scale == "linear") bad <- bad | gp > 1.01
+            if (any(bad, na.rm=TRUE))
+            {
+                i <- which(colSums(bad, na.rm=TRUE) > 0)[1L]
+                i <- .eg(rep(run, rows_v[run])[i])
+                if (gp.scale == "linear")
+                {
+                    stop("'annotation/format/GP' should be between 0 and 1, ", i,
+                        " If GP is phred-scaled (e.g., VCF v4.2), please use ",
+                        "gp.scale=\"phred\"; or use another 'prob.source'.",
+                        call.=FALSE)
+                } else {
+                    stop("Phred-scaled 'annotation/format/GP' should not be ",
+                        "negative, ", i, call.=FALSE)
+                }
+            }
+            gp
+        }
+        # check the first variant with GP before creating the output file
+        i <- sel[rows_v[sel] > 0L]
+        if (length(i)) .read_gp(i[1L])
+    }
+
     if (verbose)
     {
         .cat("##< ", tm())
@@ -626,7 +704,13 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
         .cat("    # of variants: ", nVar)
         .cat("    probability source: ", prob.source, " (",
             switch(prob.source,
-                GP="lossless", DS="dosage-derived, lossy", GT="hard-call"), ")")
+                GP=if (gp.scale == "phred") "converted to probabilities" else "lossless",
+                DS="dosage-derived, lossy", GT="hard-call"), ")")
+        if (prob.source == "GP")
+        {
+            .cat("    GP scale: ", switch(gp.scale,
+                linear="linear (between 0 and 1)", phred="phred (-10*log10)"))
+        }
         cat("BGEN Output:\n")
         .cat("    file: ", out.fn)
         .cat("    layout version: v1.2")
@@ -707,31 +791,7 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
             .flush(.cnt2prob(cnt, k), k)
         }, margin="by.variant", as.is="none", bsize=.bsize(3*nSamp))
 
-    } else {  # GP, reconstruct full genotype probabilities, lossless
-        # read the raw nodes directly, since the GDS files created by earlier
-        # versions of seqBGEN2GDS have an '@data' length that does not match the
-        # stored rows, and SeqArray's decoder cannot read them.
-        gp_node <- index.gdsn(f, "annotation/format/GP/data")   # nSampAll x totalRows
-        flt <- SeqArray::seqGetFilter(f)
-        nSampAll <- length(flt$sample.sel)
-        nRow <- prod(objdesp.gdsn(gp_node)$dim) / nSampAll
-        # stored rows per variant: 2 (het, alt-hom; from seqBGEN2GDS) or
-        # 3 (ref-hom, het, alt-hom; e.g., from seqVCF2GDS)
-        rows_v <- read.gdsn(index.gdsn(f, "annotation/format/GP/@data"))
-        if (sum(rows_v) != nRow)
-        {
-            # earlier seqBGEN2GDS also counted the omitted ref-hom probability
-            rows_v <- ifelse(rows_v >= 2L, rows_v - 1L, rows_v)
-            if (sum(rows_v) != nRow)
-                stop("Invalid 'annotation/format/GP/@data'.")
-        }
-        col_beg <- cumsum(rows_v) - rows_v + 1L
-        # raw indices of the selected samples & variants (in the output order)
-        ssel <- which(flt$sample.sel)
-        sel <- which(flt$variant.sel)
-        if (length(sel) != nVar)
-            stop("Internal: variant selection does not match the GP data.")
-
+    } else {  # GP, reconstruct full genotype probabilities, lossless if linear
         bsize <- .bsize(nSampAll * max(rows_v, 1L))
         for (st in seq.int(1L, nVar, by=bsize))
         {
@@ -739,21 +799,22 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
             # read each run of consecutive variants
             for (run in split(ii, cumsum(c(1L, diff(ii) != 1L))))
             {
-                n <- sum(rows_v[run])
-                gp <- if (n > 0L)
-                    read.gdsn(gp_node, start=c(1L, col_beg[run[1L]]), count=c(-1L, n))
-                else
-                    numeric()
-                dim(gp) <- c(nSampAll, n)
-                # the raw node ignores the sample filter
-                if (length(ssel) != nSampAll) gp <- gp[ssel, , drop=FALSE]
-
+                gp <- .read_gp(run)
                 for (r in run)
                 {
                     L <- rows_v[r]
                     k <- col_beg[r] - col_beg[run[1L]]   # columns before the variant
                     prob <- matrix(NaN, 3L, nSamp)
-                    if (L >= 2L)
+                    if (gp.scale == "phred")
+                    {
+                        if (L == 3L)
+                        {
+                            # -10*log10(p) up to a constant for each sample
+                            x <- gp[, k+1:3, drop=FALSE]
+                            x <- 10^((pmin(x[,1L], x[,2L], x[,3L]) - x) / 10)
+                            prob <- t(x / rowSums(x))
+                        }
+                    } else if (L >= 2L)
                     {
                         het <- gp[, k+L-1L]; altp <- gp[, k+L]
                         ok <- !is.na(het) & !is.na(altp)
