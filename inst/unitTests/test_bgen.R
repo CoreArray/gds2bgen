@@ -275,6 +275,33 @@ test.export.GP <- function()
 }
 
 
+test.export.GP_block <- function()
+{
+    # GP is read block by block, with the sample and variant filters
+    fn <- .to_gds(.bgen.fn(), float.type="double", prob=TRUE)
+    ref <- .node(fn, "annotation/format/GP/data")
+    for (i in list(1:199, 50:60, c(1L, 3L, 4L, 5L, 90L, 198L, 199L), 199L))
+    {
+        for (j in list(1:500, c(2L, 7L, 400L), 500L))
+        {
+            for (n in c(1L, 3L, 1024L))
+            {
+                f <- seqOpen(fn)
+                seqSetFilter(f, sample.sel=j, variant.sel=i, verbose=FALSE)
+                b <- .to_bgen(f, prob.source="GP", block.size=n)
+                seqClose(f)
+                g <- .to_gds(b, float.type="double", prob=TRUE)
+                .check_equal(ref[j, rbind(2L*i - 1L, 2L*i)],
+                    .node(g, "annotation/format/GP/data"),
+                    msg=sprintf("GP, block.size=%d", n))
+                unlink(c(b, g))
+            }
+        }
+    }
+    unlink(fn)
+}
+
+
 test.export.GP_with_3_prob <- function()
 {
     ds <- cbind(c(0, 1), NA, c(2, 0), c(1, NA))

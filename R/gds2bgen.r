@@ -623,47 +623,65 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
         # read the raw nodes directly, since the GDS files created by earlier
         # versions of seqBGEN2GDS have an '@data' length that does not match the
         # stored rows, and SeqArray's decoder cannot read them.
-        gp_data <- read.gdsn(index.gdsn(f, "annotation/format/GP/data"))  # nSampAll x totalRows
-        nSampAll <- length(SeqArray::seqGetFilter(f)$sample.sel)
-        if (is.null(dim(gp_data))) dim(gp_data) <- c(nSampAll, length(gp_data)/nSampAll)
-        # the raw node ignores the sample filter, so subset to the selected samples
-        ssel <- which(SeqArray::seqGetFilter(f)$sample.sel)
-        if (length(ssel) != nSampAll) gp_data <- gp_data[ssel, , drop=FALSE]
+        gp_node <- index.gdsn(f, "annotation/format/GP/data")   # nSampAll x totalRows
+        flt <- SeqArray::seqGetFilter(f)
+        nSampAll <- length(flt$sample.sel)
+        nRow <- prod(objdesp.gdsn(gp_node)$dim) / nSampAll
         # stored rows per variant: 2 (het, alt-hom; from seqBGEN2GDS) or
         # 3 (ref-hom, het, alt-hom; e.g., from seqVCF2GDS)
         rows_v <- read.gdsn(index.gdsn(f, "annotation/format/GP/@data"))
-        if (sum(rows_v) != ncol(gp_data))
+        if (sum(rows_v) != nRow)
         {
             # earlier seqBGEN2GDS also counted the omitted ref-hom probability
             rows_v <- ifelse(rows_v >= 2L, rows_v - 1L, rows_v)
-            if (sum(rows_v) != ncol(gp_data))
+            if (sum(rows_v) != nRow)
                 stop("Invalid 'annotation/format/GP/@data'.")
         }
-        col_end <- cumsum(rows_v)
-        col_beg <- col_end - rows_v + 1L
-        # raw indices of the selected variants, in ascending (output) order
-        sel <- which(SeqArray::seqGetFilter(f)$variant.sel)
+        col_beg <- cumsum(rows_v) - rows_v + 1L
+        # raw indices of the selected samples & variants (in the output order)
+        ssel <- which(flt$sample.sel)
+        sel <- which(flt$variant.sel)
         if (length(sel) != nVar)
             stop("Internal: variant selection does not match the GP data.")
 
-        for (j in seq_len(nVar))
+        # the number of variants read at a time, no more than 256MB in memory
+        bsize <- min(block.size, 2^28 / (8 * nSampAll * max(rows_v, 1L)))
+        bsize <- max(as.integer(bsize), 1L)
+
+        for (st in seq.int(1L, nVar, by=bsize))
         {
-            r <- sel[j]
-            L <- rows_v[r]
-            m <- gp_data[, seq.int(col_beg[r], length.out=L), drop=FALSE]   # nSamp x L
-            prob <- matrix(NaN, 3L, nSamp)
-            if (L >= 2L)
+            ii <- sel[seq.int(st, min(st + bsize - 1L, nVar))]
+            # read each run of consecutive variants
+            for (run in split(ii, cumsum(c(1L, diff(ii) != 1L))))
             {
-                het <- m[, L-1L]; altp <- m[, L]
-                ok <- !is.na(het) & !is.na(altp)
-                prob[1L, ok] <- 1 - het[ok] - altp[ok]
-                prob[2L, ok] <- het[ok]
-                prob[3L, ok] <- altp[ok]
-            } else if (L == 1L) {
-                v <- m[, 1L]; ok <- !is.na(v)
-                prob[1L, ok] <- v[ok]
+                n <- sum(rows_v[run])
+                gp <- if (n > 0L)
+                    read.gdsn(gp_node, start=c(1L, col_beg[run[1L]]), count=c(-1L, n))
+                else
+                    numeric()
+                dim(gp) <- c(nSampAll, n)
+                # the raw node ignores the sample filter
+                if (length(ssel) != nSampAll) gp <- gp[ssel, , drop=FALSE]
+
+                for (r in run)
+                {
+                    L <- rows_v[r]
+                    k <- col_beg[r] - col_beg[run[1L]]   # columns before the variant
+                    prob <- matrix(NaN, 3L, nSamp)
+                    if (L >= 2L)
+                    {
+                        het <- gp[, k+L-1L]; altp <- gp[, k+L]
+                        ok <- !is.na(het) & !is.na(altp)
+                        prob[1L, ok] <- 1 - het[ok] - altp[ok]
+                        prob[2L, ok] <- het[ok]
+                        prob[3L, ok] <- altp[ok]
+                    } else if (L == 1L) {
+                        v <- gp[, k+1L]; ok <- !is.na(v)
+                        prob[1L, ok] <- v[ok]
+                    }
+                    .flush(array(prob, dim=c(3L, nSamp, 1L)), 1L)
+                }
             }
-            .flush(array(prob, dim=c(3L, nSamp, 1L)), 1L)
         }
     }
 
