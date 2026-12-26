@@ -62,6 +62,21 @@ seqBGEN2GDS(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
     \item{verbose}{if \code{TRUE}, show information}
 }
 
+\details{
+    If the bgen file is phased (see \code{unphased} returned from
+    \code{\link{seqBGEN_Info}}), the haplotype probabilities of a diploid sample
+    are converted to the genotype probabilities by assuming that the two
+    haplotypes are independent. The dosage in "annotation/format/DS" is the sum
+    of the alternative allele probabilities of the two haplotypes. The phase is
+    not kept in "annotation/format/DS" and "annotation/format/GP"; when
+    \code{geno=TRUE}, the phased genotypes consist of the most likely allele of
+    each haplotype, and the phase is stored in "phase/data".
+
+    Dosages and integer genotypes are available for bi-allelic variants and
+    diploid samples only: the dosages are missing otherwise, and it is an error
+    when \code{geno=TRUE}.
+}
+
 \value{
     Return the file name of SeqArray GDS file with an absolute path.
 }

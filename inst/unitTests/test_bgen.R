@@ -22,6 +22,29 @@ library(gds2bgen)
     read.gdsn(index.gdsn(f, nm))
 }
 
+# write a bi-allelic bgen file without the bgen library (layout v1.2, no
+# compression, 8 bits); 'prob' is a list of variants, each is a matrix (2 x # of
+# samples) with integers (0..255), NA for missing
+.write_bgen <- function(fn, prob, phased)
+{
+    u <- function(x, n) as.raw(x %/% 256^(seq_len(n) - 1L) %% 256)
+    s <- function(x, n) c(u(nchar(x), n), charToRaw(x))
+    ns <- ncol(prob[[1L]])
+    r <- c(u(20, 4L), u(20, 4L), u(length(prob), 4L), u(ns, 4L),
+        charToRaw("bgen"), u(8, 4L))
+    for (i in seq_along(prob))
+    {
+        p <- prob[[i]]
+        miss <- is.na(p[1L, ])
+        p[is.na(p)] <- 0L
+        b <- c(u(ns, 4L), u(2, 2L), u(2, 1L), u(2, 1L), as.raw(2L + 128L*miss),
+            as.raw(phased[i]), as.raw(8L), as.raw(p))
+        r <- c(r, s("", 2L), s(paste0("rs", i), 2L), s("1", 2L), u(i, 4L),
+            u(2, 2L), s("A", 4L), s("G", 4L), u(length(b), 4L), b)
+    }
+    writeBin(r, fn)
+}
+
 # read a SeqArray variable with a variant filter
 .seqget <- function(gds.fn, nm, variant.sel=NULL)
 {
@@ -255,6 +278,53 @@ test.import <- function()
             err[[s]] + 1e-7, paste("GP", s))
         unlink(fn)
     }
+}
+
+
+test.import.phased <- function()
+{
+    # probabilities of the reference allele on each haplotype:
+    # 0|0, 0|1, 1|0, 1|1, missing, uncertain
+    p1 <- cbind(c(255L, 255L), c(255L, 0L), c(0L, 255L), c(0L, 0L), c(NA, NA),
+        c(204L, 51L))
+    p2 <- p1[, 6:1]
+    # an unphased variant: prob. of 0/0 and 0/1
+    p3 <- cbind(c(255L, 0L), c(0L, 255L), c(0L, 0L), c(NA, NA), c(51L, 102L),
+        c(0L, 255L))
+    bgen.fn <- tempfile(fileext=".bgen")
+    .write_bgen(bgen.fn, list(p1, p3, p2), phased=c(TRUE, FALSE, TRUE))
+    checkIdentical(seqBGEN_Info(bgen.fn, verbose=FALSE)$unphased, FALSE)
+
+    # expected values
+    a1 <- cbind(p1[1L, ], p2[1L, ]) / 255    # P(ref) on the first haplotype
+    a2 <- cbind(p1[2L, ], p2[2L, ]) / 255    # P(ref) on the second haplotype
+    u <- p3 / 255
+    ds <- (1 - a1) + (1 - a2)
+    ds <- cbind(ds[, 1L], u[2L, ] + 2*(1 - u[1L, ] - u[2L, ]), ds[, 2L])
+    het <- a1*(1 - a2) + (1 - a1)*a2
+    hom <- (1 - a1)*(1 - a2)
+    gp <- cbind(het[, 1L], hom[, 1L], u[2L, ], 1 - u[1L, ] - u[2L, ],
+        het[, 2L], hom[, 2L])
+    gt <- rbind(c(0L, 0L, 1L, 1L, NA, 0L), c(0L, 1L, 0L, 1L, NA, 1L))
+
+    fn <- .to_gds(bgen.fn, float.type="double", geno=TRUE, prob=TRUE)
+    .check_equal(ds, .node(fn, "annotation/format/DS/data"), 1e-12, "DS")
+    .check_equal(gp, .node(fn, "annotation/format/GP/data"), 1e-12, "GP")
+    checkEquals(as.vector(.node(fn, "annotation/format/GP/@data")), rep(2, 3L))
+    g <- .seqget(fn, "genotype")
+    checkEquals(as.vector(g[,,1L]), as.vector(gt), "genotype")
+    checkEquals(as.vector(g[,,3L]), as.vector(gt[, 6:1]), "genotype")
+    checkEquals(as.vector(colSums(g[,,2L])), c(0, 1, 2, NA, 2, 1), "genotype")
+    checkEquals(as.vector(.node(fn, "phase/data")), rep(c(1, 0, 1), each=6L),
+        "phase")
+
+    # export to an unphased bgen file, and import again
+    out.fn <- .to_bgen(fn, prob.source="GP", bits=24L)
+    checkIdentical(seqBGEN_Info(out.fn, verbose=FALSE)$unphased, TRUE)
+    fn2 <- .to_gds(out.fn, float.type="double", prob=TRUE)
+    .check_equal(ds, .node(fn2, "annotation/format/DS/data"), 1e-6, "DS, export")
+    .check_equal(gp, .node(fn2, "annotation/format/GP/data"), 1e-6, "GP, export")
+    unlink(c(bgen.fn, fn, out.fn, fn2))
 }
 
 

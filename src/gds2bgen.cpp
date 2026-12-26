@@ -29,6 +29,7 @@
 #undef private
 
 #include "genfile/bgen/bgen.hpp"
+#include <algorithm>
 #include <fstream>
 
 
@@ -49,6 +50,7 @@ static const char *bgen_version = "bgen_lib_v1.2.0";
 struct ProbSetter {
 	typedef std::vector< std::vector< double > > Data ;
 	ProbSetter( Data* result ):
+		phased( false ),
 		m_result( result ),
 		m_sample_i(0)
 	{}
@@ -83,6 +85,8 @@ struct ProbSetter {
 		genfile::ValueType value_type
 	) {
 		assert( value_type == genfile::eProbability ) ;
+		// the phased status is the same for all samples of a variant
+		phased = ( order_type == genfile::ePerPhasedHaplotypePerAllele ) ;
 		m_result->at( m_sample_i ).resize( number_of_entries ) ;
 		m_entry_i = 0 ;
 	}
@@ -102,6 +106,9 @@ struct ProbSetter {
 	void finalise() {
 		// nothing to do in this implementation.
 	}
+
+	// Whether the probabilities are stored per haplotype and allele
+	bool phased ;
 
 private:
 	Data* m_result ;
@@ -343,6 +350,41 @@ static void throw_truncated(size_t idx)
 }
 
 
+/// Convert the haplotype probabilities of phased diploid samples to genotype
+/// probabilities, in the order of bgen: 00, 01, 11, 02, 12, 22, ...
+/// 'haps' returns the most likely allele of each haplotype (2 x # of samples).
+/// The other samples (not diploid) are not changed
+static void hap_to_geno_prob(vector<vector<double>> &probs, const size_t n_allele,
+	vector<C_UInt8> &haps)
+{
+	vector<double> h;
+	for (size_t i=0; i < probs.size(); i++)
+	{
+		vector<double> &p = probs[i];
+		// the number of probabilities = ploidy * n_allele
+		if (p.size() != 2*n_allele) continue;
+		h.assign(p.begin(), p.end());
+		const double *h1 = &h[0], *h2 = &h[n_allele];
+		p.clear();
+		if (std::find(h.begin(), h.end(), -1) != h.end())
+		{
+			// missing
+			p.resize(n_allele*(n_allele+1)/2, -1);
+			haps[2*i] = haps[2*i+1] = 0xFF;
+		} else {
+			for (size_t k=0; k < n_allele; k++)
+			{
+				for (size_t j=0; j < k; j++)
+					p.push_back(h1[j]*h2[k] + h1[k]*h2[j]);
+				p.push_back(h1[k]*h2[k]);
+			}
+			haps[2*i]   = std::max_element(h1, h1 + n_allele) - h1;
+			haps[2*i+1] = std::max_element(h2, h2 + n_allele) - h2;
+		}
+	}
+}
+
+
 /// Get the info of bgen file
 COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Info(SEXP bgen_fn)
 {
@@ -544,7 +586,8 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 		double F64;
 		vector<double> F64s(nSamp);
 		vector<C_UInt8> I8s(nSamp*2);
-		vector<C_UInt8> Zeros(nSamp, 0);
+		vector<C_UInt8> Haps(nSamp*2);    // phased genotypes
+		vector<C_UInt8> Phases(nSamp);
 		// progress information
 		CProgress prog((verbose || !Rf_isNull(progfile)) ? count : -1, progfile);
 
@@ -599,6 +642,11 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 			bgen::read_and_parse_genotype_data_block<ProbSetter>(m_stream,
 				m_context, setter, &m_buffer1, &m_buffer2);
 			if (!m_stream) throw_truncated(idx);
+			// phased haplotypes ==> genotype probabilities
+			const bool phased = setter.phased;
+			if (phased)
+				hap_to_geno_prob(probs, alleles.size(), Haps);
+			const bool biallelic = (alleles.size() == 2);
 
 			// integer genotypes
 			if (varGeno)
@@ -608,9 +656,12 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 				for (size_t i=0; i < nSamp; i++, g+=2)
 				{
 					vector<double> &p = probs[i];
-					if (p.size() == 3)
+					if (biallelic && p.size() == 3)
 					{
-						if (p[0]!=-1 && p[1]!=-1 && p[2]!=-1)
+						if (phased)
+						{
+							g[0] = Haps[2*i]; g[1] = Haps[2*i+1];
+						} else if (p[0]!=-1 && p[1]!=-1 && p[2]!=-1)
 						{
 							if (p[0] >= p[1])
 							{
@@ -631,7 +682,8 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 				I32 = 1;
 				GDS_Array_AppendData(varGenoLen, 1, &I32, svInt32);
 				// write phase
-				GDS_Array_AppendData(varPhase, nSamp, &Zeros[0], svUInt8);
+				std::fill(Phases.begin(), Phases.end(), phased ? 1 : 0);
+				GDS_Array_AppendData(varPhase, nSamp, &Phases[0], svUInt8);
 			}
 
 			// dosages
@@ -641,7 +693,7 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 				for (size_t i=0; i < nSamp; i++)
 				{
 					vector<double> &p = probs[i];
-					if (p.size()==3 && p[0]!=-1 && p[1]!=-1 && p[2]!=-1)
+					if (biallelic && p.size()==3 && p[0]!=-1 && p[1]!=-1 && p[2]!=-1)
 						F64s[i] = 2*p[2] + p[1];
 					else
 						F64s[i] = R_NaN;

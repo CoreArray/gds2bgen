@@ -35,6 +35,11 @@ CHANGES IN VERSION 0.9.7 (2026-12)
       are included (without Boost and SQLite), and Python is no longer required
       to build the package
 
+    o bug fix: `seqBGEN2GDS()` supports phased bgen files: previously, all of the
+      dosages were missing without an error, the probabilities in GP were not
+      genotype probabilities, and `geno=TRUE` failed; the phase is stored in
+      'phase/data' when `geno=TRUE`
+
     o a corrupted or truncated bgen file results in an error: previously, the R
       session was terminated if the file is compressed, and wrong data were
       imported without an error if an uncompressed file is truncated in the last
