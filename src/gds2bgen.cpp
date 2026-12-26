@@ -368,6 +368,19 @@ static void throw_truncated(size_t idx)
 }
 
 
+/// Set the missing genotypes for layout v1.1, in which a missing genotype is
+/// stored as three zero probabilities, and the bgen library returns zeros
+static void set_missing_layout1(vector<vector<double>> &probs)
+{
+	for (size_t i=0; i < probs.size(); i++)
+	{
+		vector<double> &p = probs[i];
+		if (p.size()==3 && p[0]==0 && p[1]==0 && p[2]==0)
+			p[0] = p[1] = p[2] = -1;
+	}
+}
+
+
 /// Convert the haplotype probabilities of phased diploid samples to genotype
 /// probabilities, in the order of bgen: 00, 01, 11, 02, 12, 22, ...
 /// 'haps' returns the most likely allele of each haplotype (2 x # of samples).
@@ -798,6 +811,7 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 		vector<vector<double>> probs;
 		vector<genfile::byte_t> m_buffer1, m_buffer2;
 		const size_t nSamp = m_context.number_of_samples;
+		const bool layout1 = (m_context.flags & bgen::e_Layout) == bgen::e_Layout1;
 		C_Int32 I32;
 		double F64;
 		vector<double> F64s(nSamp);
@@ -850,6 +864,8 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 			bgen::read_and_parse_genotype_data_block<ProbSetter>(m_stream,
 				m_context, setter, &m_buffer1, &m_buffer2);
 			if (!m_stream) throw_truncated(idx);
+			// missing genotypes in layout v1.1
+			if (layout1) set_missing_layout1(probs);
 			// phased haplotypes ==> genotype probabilities
 			const bool phased = setter.phased;
 			if (phased)

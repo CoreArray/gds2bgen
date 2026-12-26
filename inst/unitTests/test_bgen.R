@@ -409,6 +409,35 @@ test.import.haploid <- function()
 }
 
 
+test.import.layout_v1_1 <- function()
+{
+    # layout v1.1: 16-bit integers with a factor of 32768, zeros for missing
+    u <- function(x, n) as.raw(x %/% 256^(seq_len(n) - 1L) %% 256)
+    s <- function(x, n) c(u(nchar(x), n), charToRaw(x))
+    p <- rbind(c(1, 0, 0), c(0, 0, 0), c(0, 1, 0), c(0, 0, 1), c(0.25, 0.5, 0.25))
+    ds <- c(0, NA, 1, 2, 1)
+    gt <- c(0L, 0L, 3L, 3L, 0L, 1L, 1L, 1L, 0L, 1L)    # 3 for missing in 'bit2'
+    gp <- p[, -1L]; gp[2L, ] <- NA
+    b <- as.raw(vapply(as.vector(t(p)) * 32768, function(x) as.integer(u(x, 2L)),
+        integer(2L)))
+    fn <- tempfile(fileext=".bgen")
+    for (zlib in c(FALSE, TRUE))
+    {
+        z <- if (zlib) memCompress(b, "gzip")
+        v <- function(i) c(u(5, 4L), s("", 2L), s(paste0("rs", i), 2L), s("1", 2L),
+            u(i, 4L), s("A", 4L), s("G", 4L), if (zlib) c(u(length(z), 4L), z) else b)
+        writeBin(c(u(20, 4L), u(20, 4L), u(2, 4L), u(5, 4L), charToRaw("bgen"),
+            u(4 + zlib, 4L), v(1L), v(2L)), fn)
+        g <- .to_gds(fn, float.type="double", prob=TRUE, geno=TRUE)
+        .check_equal(c(ds, ds), .node(g, "annotation/format/DS/data"), 1e-7, "DS")
+        .check_equal(cbind(gp, gp), .node(g, "annotation/format/GP/data"), 1e-7, "GP")
+        checkEquals(as.vector(.node(g, "genotype/data")), c(gt, gt))
+        unlink(g)
+    }
+    unlink(fn)
+}
+
+
 test.import.GP <- function()
 {
     # seqGetData() depends on the lengths in 'GP/@data'
