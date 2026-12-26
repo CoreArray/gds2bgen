@@ -695,6 +695,8 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 					vector<double> &p = probs[i];
 					if (biallelic && p.size()==3 && p[0]!=-1 && p[1]!=-1 && p[2]!=-1)
 						F64s[i] = 2*p[2] + p[1];
+					else if (biallelic && p.size()==2 && p[0]!=-1 && p[1]!=-1)
+						F64s[i] = p[1];  // haploid, ranging from 0 to 1
 					else
 						F64s[i] = R_NaN;
 				}

@@ -24,8 +24,10 @@ library(gds2bgen)
 
 # write a bi-allelic bgen file without the bgen library (layout v1.2, no
 # compression, 8 bits); 'prob' is a list of variants, each is a matrix (2 x # of
-# samples) with integers (0..255), NA for missing
-.write_bgen <- function(fn, prob, phased)
+# samples) with integers (0..255), NA for missing; 'ploidy' (1 or 2) is a list of
+# the ploidy of each sample, the second row of 'prob' is not used if haploid
+.write_bgen <- function(fn, prob, phased,
+    ploidy=lapply(prob, function(p) rep(2L, ncol(p))))
 {
     u <- function(x, n) as.raw(x %/% 256^(seq_len(n) - 1L) %% 256)
     s <- function(x, n) c(u(nchar(x), n), charToRaw(x))
@@ -35,10 +37,12 @@ library(gds2bgen)
     for (i in seq_along(prob))
     {
         p <- prob[[i]]
+        z <- ploidy[[i]]
         miss <- is.na(p[1L, ])
         p[is.na(p)] <- 0L
-        b <- c(u(ns, 4L), u(2, 2L), u(2, 1L), u(2, 1L), as.raw(2L + 128L*miss),
-            as.raw(phased[i]), as.raw(8L), as.raw(p))
+        b <- c(u(ns, 4L), u(2, 2L), u(min(z), 1L), u(max(z), 1L),
+            as.raw(z + 128L*miss), as.raw(phased[i]), as.raw(8L),
+            as.raw(p[rbind(TRUE, z == 2L)]))
         r <- c(r, s("", 2L), s(paste0("rs", i), 2L), s("1", 2L), u(i, 4L),
             u(2, 2L), s("A", 4L), s("G", 4L), u(length(b), 4L), b)
     }
@@ -325,6 +329,24 @@ test.import.phased <- function()
     .check_equal(ds, .node(fn2, "annotation/format/DS/data"), 1e-6, "DS, export")
     .check_equal(gp, .node(fn2, "annotation/format/GP/data"), 1e-6, "GP, export")
     unlink(c(bgen.fn, fn, out.fn, fn2))
+}
+
+
+test.import.haploid <- function()
+{
+    # the first three samples are haploid: P(ref) = 1, 0, 0.2; and one missing
+    p <- cbind(c(255L, 0L), c(0L, 0L), c(51L, 0L), c(NA, NA), c(0L, 255L),
+        c(0L, 0L))
+    z <- c(1L, 1L, 1L, 1L, 2L, 2L)
+    bgen.fn <- tempfile(fileext=".bgen")
+    # unphased, phased, and all samples are haploid
+    .write_bgen(bgen.fn, list(p, p, p), phased=c(FALSE, TRUE, FALSE),
+        ploidy=list(z, z, rep(1L, 6L)))
+    ds <- cbind(c(0, 1, 0.8, NA, 1, 2), c(0, 1, 0.8, NA, 1, 2),
+        c(0, 1, 0.8, NA, 1, 1))
+    fn <- .to_gds(bgen.fn, float.type="double")
+    .check_equal(ds, .node(fn, "annotation/format/DS/data"), 1e-12, "DS")
+    unlink(c(bgen.fn, fn))
 }
 
 

@@ -72,8 +72,14 @@ seqBGEN2GDS(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
     \code{geno=TRUE}, the phased genotypes consist of the most likely allele of
     each haplotype, and the phase is stored in "phase/data".
 
-    Dosages and integer genotypes are available for bi-allelic variants and
-    diploid samples only: the dosages are missing otherwise, and it is an error
+    The dosage of a sample stored as haploid (ploidy = 1) in the bgen file is
+    the probability of the alternative allele, ranging from 0 to 1 instead of 0
+    to 2. Males on chromosome X can be stored as haploid or diploid, depending on
+    the software creating the bgen file, so their dosages have different scales.
+
+    Dosages are available for bi-allelic variants, and haploid or diploid samples
+    only, and they are missing otherwise. Integer genotypes are available for
+    bi-allelic variants and diploid samples only, and it is an error otherwise
     when \code{geno=TRUE}.
 }
 
