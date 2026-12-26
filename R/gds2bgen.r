@@ -75,6 +75,7 @@ seqBGEN_Info <- function(bgen.fn=NULL, scan.ploidy=FALSE, verbose=TRUE)
         return(.Call(SEQ_BGEN_Info, NULL))
 
     stopifnot(length(bgen.fn)==1L, !is.na(bgen.fn))
+    bgen.fn <- path.expand(bgen.fn)
     rv <- .Call(SEQ_BGEN_Info, bgen.fn)
     names(rv) <- c("num.sample", "num.variant", "compression", "layout",
         "unphased", "bits", "ploidy.min", "ploidy.max", "sample.id")
@@ -143,6 +144,8 @@ seqBGEN2GDS <- function(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
     # check
     stopifnot(is.character(bgen.fn), length(bgen.fn)==1L)
     stopifnot(is.character(out.fn), length(out.fn)==1L)
+    bgen.fn[1L] <- path.expand(bgen.fn)    # keep the attribute 'progress'
+    out.fn <- path.expand(out.fn)
     float.type <- match.arg(float.type)
     if (float.type %in% c("sp.real8u", "sp.real16u"))
     {
@@ -526,6 +529,7 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
 {
     # check
     stopifnot(is.character(out.fn), length(out.fn)==1L, !is.na(out.fn))
+    out.fn <- path.expand(out.fn)
     prob.source <- match.arg(prob.source)
     compression <- match.arg(compression)
     stopifnot(is.numeric(bits), length(bits)==1L, bits>=1L, bits<=32L)

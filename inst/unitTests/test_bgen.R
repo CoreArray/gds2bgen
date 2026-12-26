@@ -664,3 +664,29 @@ test.ignore_chr_prefix <- function()
         }
     }
 }
+
+
+test.path_expand <- function()
+{
+    # the path of the temporary folder relative to the home directory, without
+    # writing any file to the home directory
+    if (.Platform$OS.type == "windows" || !dir.exists("~")) return(invisible())
+    d <- strsplit(normalizePath("~"), "/", fixed=TRUE)[[1L]]
+    tmp <- function(ext) paste0("~/", strrep("../", sum(d != "")),
+        sub("^/", "", tempfile(tmpdir=normalizePath(tempdir()), fileext=ext)))
+    b <- tmp(".bgen"); g <- tmp(".gds"); b2 <- tmp(".bgen")
+    file.copy(.bgen.fn(), b)
+    checkIdentical(seqBGEN_Info(b, scan.ploidy=TRUE, verbose=FALSE),
+        seqBGEN_Info(.bgen.fn(), scan.ploidy=TRUE, verbose=FALSE))
+    ref <- .to_gds(.bgen.fn())
+    for (n in 1:2)
+    {
+        seqBGEN2GDS(b, g, storage.option="ZIP_RA", parallel=n, verbose=FALSE)
+        checkIdentical(.node(g, "annotation/format/DS/data"),
+            .node(ref, "annotation/format/DS/data"))
+        unlink(g)
+    }
+    seqGDS2BGEN(ref, b2, verbose=FALSE)
+    checkEquals(seqBGEN_Info(b2, verbose=FALSE)$num.variant, 199L)
+    unlink(c(b, b2, ref))
+}
