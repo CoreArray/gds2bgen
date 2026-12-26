@@ -882,7 +882,7 @@ COREARRAY_DLL_EXPORT void R_init_gds2bgen(DllInfo *info)
 	static R_CallMethodDef callMethods[] =
 	{
 		CALL(SEQ_BGEN_Info, 1),
-		CALL(SEQ_BGEN_Import, 6),
+		CALL(SEQ_BGEN_Import, 7),
 		CALL(SEQ_BGEN_ExportBegin, 7),
 		CALL(SEQ_BGEN_ExportData, 7),
 		CALL(SEQ_BGEN_ExportEnd, 1),
