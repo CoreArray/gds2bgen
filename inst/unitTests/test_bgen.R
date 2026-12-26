@@ -522,6 +522,81 @@ test.export.DS_GT <- function()
 }
 
 
+test.export.DS_absent <- function()
+{
+    # GDS from VCF, no DS in some variants
+    vcf <- function(ds, number="A")
+    {
+        fn <- tempfile(fileext=".vcf"); on.exit(unlink(fn))
+        n <- length(ds)
+        writeLines(c("##fileformat=VCFv4.2",
+            "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"GT\">",
+            paste0("##FORMAT=<ID=DS,Number=", number, ",Type=Float,Description=\"DS\">"),
+            paste(c("#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO",
+                "FORMAT", "s1", "s2", "s3"), collapse="\t"),
+            vapply(seq_len(n), function(i) {
+                v <- ds[[i]]
+                paste(c("1", i, paste0("rs", i), "A", "G", ".", ".", ".",
+                    if (is.null(v)) c("GT", rep("0/1", 3L))
+                    else c("GT:DS", paste0("0/1:", v))), collapse="\t")
+            }, "")), fn)
+        gds <- tempfile(fileext=".gds")
+        seqVCF2GDS(fn, gds, verbose=FALSE)
+        gds
+    }
+    ds <- list(NULL, c("0", "1", "2"), NULL, NULL, c("0.5", ".", "1.5"), NULL)
+    v <- cbind(NA, c(0, 1, 2), NA, NA, c(0.5, NA, 1.5), NA)
+    msg <- function(expr)
+    {
+        m <- NULL
+        withCallingHandlers(expr, warning=function(w) {
+            m <<- c(m, conditionMessage(w)); invokeRestart("muffleWarning") })
+        m
+    }
+    chk <- function(gds, dosage, n.absent, ...)
+    {
+        b <- tempfile(fileext=".bgen")
+        m <- msg(seqGDS2BGEN(gds, b, prob.source="DS", bits=16L, ..., verbose=FALSE))
+        checkEquals(length(m), as.integer(n.absent > 0L), "the number of warnings")
+        if (n.absent > 0L)
+            checkTrue(grepl(paste(n.absent, "of", ncol(dosage), "variant"), m), m)
+        fn <- .to_gds(b, float.type="double")
+        .check_equal(dosage, .node(fn, "annotation/format/DS/data"), 1e-4, "DS")
+        unlink(c(b, fn))
+    }
+
+    g <- vcf(ds)
+    for (bs in c(1L, 2L, 4L, 1024L)) chk(g, v, 4L, block.size=bs)
+    # with filters
+    f <- seqOpen(g)
+    seqSetFilter(f, variant.sel=c(2L, 3L, 5L), sample.sel=c(1L, 3L), verbose=FALSE)
+    chk(f, v[c(1L, 3L), c(2L, 3L, 5L)], 1L)
+    seqSetFilter(f, variant.sel=1:3, sample.sel=2L, verbose=FALSE)
+    chk(f, v[2L, 1:3, drop=FALSE], 2L)
+    seqSetFilter(f, variant.sel=c(2L, 5L), sample.sel=1:3, verbose=FALSE)
+    chk(f, v[, c(2L, 5L)], 0L)
+    seqClose(f)
+    unlink(g)
+    # no DS in all variants
+    g <- vcf(list(NULL, NULL))
+    b <- tempfile(fileext=".bgen")
+    m <- msg(seqGDS2BGEN(g, b, prob.source="DS", verbose=FALSE))
+    checkTrue(length(m)==1L && grepl("2 of 2 variant", m), m)
+    fn <- .to_gds(b)
+    checkTrue(all(is.na(.node(fn, "annotation/format/DS/data"))))
+    unlink(c(g, b, fn))
+
+    # more than one dosage, no output file
+    g <- vcf(list(c("0", "1", "2"), c("0,1", "1", "2")), number=".")
+    b <- tempfile(fileext=".bgen")
+    m <- tryCatch(seqGDS2BGEN(g, b, prob.source="DS", verbose=FALSE),
+        error=conditionMessage)
+    checkTrue(grepl("variant.id: 2", m, fixed=TRUE), m)
+    checkTrue(!file.exists(b))
+    unlink(g)
+}
+
+
 test.export.DS_GT_block <- function()
 {
     # DS and GT are processed block by block, with the sample and variant filters

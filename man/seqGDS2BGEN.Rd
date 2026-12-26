@@ -44,7 +44,8 @@ seqGDS2BGEN(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
     is mapped deterministically to genotype probabilities that reproduce the
     dosage: \eqn{(1-d, d, 0)} when \eqn{d \le 1}, and \eqn{(0, 2-d, d-1)} when
     \eqn{d > 1}. This is lossy because the original heterozygous/homozygous split
-    cannot be recovered from a dosage alone.
+    cannot be recovered from a dosage alone. If a variant has no dosage at all
+    (e.g., no DS in the VCF file), it is written as missing with a warning.
 
     When \code{prob.source="GT"}, the integer genotype is written as a
     deterministic (0/1) probability for the called genotype.

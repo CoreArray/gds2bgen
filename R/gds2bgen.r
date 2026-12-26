@@ -598,6 +598,25 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
     if (!.has(chk))
         stop(sprintf("'%s' is not available; choose another 'prob.source'.", varnm))
 
+    # a variant could have no dosage at all, e.g., no DS in the VCF file
+    if (prob.source == "DS" && .has("annotation/format/DS/@data"))
+    {
+        n <- read.gdsn(index.gdsn(f, "annotation/format/DS/@data"))
+        n <- n[SeqArray::seqGetFilter(f)$variant.sel]
+        if (any(n > 1L))
+        {
+            i <- which(n > 1L)
+            stop("'annotation/format/DS' should have one dosage per sample, but ",
+                length(i), " variant(s) have more than one, e.g., variant.id: ",
+                SeqArray::seqGetData(f, "variant.id")[i[1L]], ".")
+        }
+        if (any(n < 1L))
+        {
+            warning("No dosage in 'annotation/format/DS' for ", sum(n < 1L),
+                " of ", nVar, " variant(s), written as missing.", call.=FALSE)
+        }
+    }
+
     if (verbose)
     {
         .cat("##< ", tm())
@@ -625,6 +644,15 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
     env <- new.env()
     env$off <- 0L
 
+    # get the dosages (nSamp x k) of a block; SeqArray returns a list of 'length'
+    # and 'data' instead of a matrix, if any variant in the block has no dosage
+    .ds_matrix <- function(x)
+    {
+        if (!is.list(x)) return(as.matrix(x))
+        d <- matrix(NaN, nSamp, length(x$length))
+        d[, x$length > 0L] <- as.matrix(x$data)
+        d
+    }
     # convert dosage -> (3 x nSamp) genotype probabilities, lossy
     .ds2prob <- function(d, k)
     {
@@ -665,7 +693,7 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
     if (prob.source == "DS")
     {
         SeqArray::seqBlockApply(f, varnm, function(x) {
-            x <- as.matrix(x)            # nSamp x k
+            x <- .ds_matrix(x)           # nSamp x k
             k <- ncol(x)
             .flush(.ds2prob(x, k), k)
         }, margin="by.variant", as.is="none", bsize=.bsize(3*nSamp))

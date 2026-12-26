@@ -56,6 +56,10 @@ CHANGES IN VERSION 0.9.7 (2026-12)
 
     o bug fix: the paths of bgen files with "~" are supported
 
+    o bug fix: `seqGDS2BGEN(, prob.source="DS")` failed if any variant has no
+      dosage (e.g., GDS files from VCF files with no DS in some variants); these
+      variants are written as missing with a warning
+
     o a corrupted or truncated bgen file results in an error: previously, the R
       session was terminated if the file is compressed, and wrong data were
       imported without an error if an uncompressed file is truncated in the last
