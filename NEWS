@@ -67,6 +67,9 @@ CHANGES IN VERSION 0.9.7 (2026-12)
     o bug fix: `seqGDS2BGEN()` exported GP with three zero probabilities (e.g.,
       "0,0,0" in the VCF file) as homozygous reference instead of missing
 
+    o new argument 'compression.level' in `seqGDS2BGEN()`: the default level of
+      zlib is 6 instead of 9, which is much faster with slightly larger files
+
     o new argument 'gp.scale' in `seqGDS2BGEN()`: `gp.scale="phred"` converts the
       phred-scaled GP (e.g., VCF v4.2) to genotype probabilities; previously,
       wrong probabilities were exported from the phred-scaled GP without an

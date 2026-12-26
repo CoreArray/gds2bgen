@@ -980,10 +980,11 @@ struct CBGenWriter
 	std::ofstream stream;     ///< the output file stream
 	bgen::Context context;    ///< the BGEN header context
 	int bits;                 ///< the number of bits per probability
+	int level;                ///< the compression level (zlib: 1..9, zstd: 1..22)
 	bool phased;              ///< whether to write phased haplotypes (unused in MVP)
 	std::string filename;     ///< the output file name
 	C_Int64 nvar_written;     ///< the number of variants written so far
-	std::vector<genfile::byte_t> buf_id, buf1, buf2;  ///< working buffers
+	std::vector<genfile::byte_t> buf_id, buf1, buf2, buf3;  ///< working buffers
 };
 
 /// Free the writer object when the external pointer is garbage-collected
@@ -1008,13 +1009,15 @@ static CBGenWriter *get_bgen_writer(SEXP ptr)
 
 /// Create a BGEN file and write the header; return an external pointer
 COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_ExportBegin(SEXP OutFN, SEXP NSamp,
-	SEXP NVariant, SEXP SampleID, SEXP Bits, SEXP Compress, SEXP Phased)
+	SEXP NVariant, SEXP SampleID, SEXP Bits, SEXP Compress, SEXP Level,
+	SEXP Phased)
 {
 	const char *filename = CHAR(STRING_ELT(OutFN, 0));
 	const int nSamp = Rf_asInteger(NSamp);
 	const int nVariant = Rf_asInteger(NVariant);
 	const int bits = Rf_asInteger(Bits);
 	const char *compress = CHAR(STRING_ELT(Compress, 0));
+	const int level = Rf_asInteger(Level);
 	const int phased = Rf_asLogical(Phased);
 
 	COREARRAY_TRY
@@ -1027,6 +1030,7 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_ExportBegin(SEXP OutFN, SEXP NSamp,
 		CBGenWriter *w = new CBGenWriter;
 		w->filename = filename;
 		w->bits = bits;
+		w->level = level;
 		w->phased = (phased == TRUE);
 		w->nvar_written = 0;
 
@@ -1105,6 +1109,12 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_ExportData(SEXP Ptr, SEXP Chr, SEXP Pos,
 		if ((size_t)Rf_xlength(Prob) != 3 * nSamp * nVar)
 			throw ErrCoreArray("Internal: 'prob' has an unexpected length.");
 
+		// the bgen library always uses a fixed compression level (9 for zlib, 17
+		// for zstd), so it writes uncompressed blocks which are compressed here
+		const uint32_t compression = ctx.flags & bgen::e_CompressedSNPBlocks;
+		bgen::Context raw_ctx = ctx;
+		raw_ctx.flags &= ~uint32_t(bgen::e_CompressedSNPBlocks);
+
 		const uint16_t nAlleles = 2;
 		for (size_t v=0; v < nVar; v++)
 		{
@@ -1122,7 +1132,7 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_ExportData(SEXP Ptr, SEXP Chr, SEXP Pos,
 			w->stream.write((const char *)&w->buf_id[0], w->buf_id.size());
 
 			// genotype probability data block
-			bgen::GenotypeDataBlockWriter writer(&w->buf1, &w->buf2, ctx, w->bits);
+			bgen::GenotypeDataBlockWriter writer(&w->buf1, &w->buf2, raw_ctx, w->bits);
 			writer.initialise(nSamp, nAlleles);
 			double *p = prob + 3 * nSamp * v;
 			for (size_t i=0; i < nSamp; i++, p+=3)
@@ -1153,7 +1163,21 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_ExportData(SEXP Ptr, SEXP Chr, SEXP Pos,
 				}
 			}
 			writer.finalise();
+			// the data size (4 bytes) followed by the data
 			std::pair<genfile::byte_t const*, genfile::byte_t const*> r = writer.repr();
+			if (compression != bgen::e_NoCompression)
+			{
+				// compressed size + 4, uncompressed size, and compressed data
+				vector<genfile::byte_t> &z = w->buf3;
+				const genfile::byte_t *raw = r.first + 4;
+				if (compression == bgen::e_ZlibCompression)
+					genfile::zlib_compress(raw, r.second, &z, 8, w->level);
+				else
+					genfile::zstd_compress(raw, r.second, &z, 8, w->level);
+				bgen::write_little_endian_integer(&z[0], &z[0]+4, uint32_t(z.size()-4));
+				bgen::write_little_endian_integer(&z[0]+4, &z[0]+8, uint32_t(r.second-raw));
+				r.first = &z[0]; r.second = &z[0] + z.size();
+			}
 			w->stream.write((const char *)r.first, r.second - r.first);
 
 			w->nvar_written++;
@@ -1196,7 +1220,7 @@ COREARRAY_DLL_EXPORT void R_init_gds2bgen(DllInfo *info)
 		CALL(SEQ_BGEN_Info, 1),
 		CALL(SEQ_BGEN_Ploidy, 2),
 		CALL(SEQ_BGEN_Import, 7),
-		CALL(SEQ_BGEN_ExportBegin, 7),
+		CALL(SEQ_BGEN_ExportBegin, 8),
 		CALL(SEQ_BGEN_ExportData, 7),
 		CALL(SEQ_BGEN_ExportEnd, 1),
 		{ NULL, NULL, 0 }

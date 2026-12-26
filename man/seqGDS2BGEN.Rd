@@ -7,8 +7,8 @@
 
 \usage{
 seqGDS2BGEN(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
-    bits=8L, compression=c("zlib", "zstd", "none"), sample.id=NULL,
-    gp.scale=c("linear", "phred"), block.size=1024L, verbose=TRUE)
+    bits=8L, compression=c("zlib", "zstd", "none"), compression.level=NULL,
+    sample.id=NULL, gp.scale=c("linear", "phred"), block.size=1024L, verbose=TRUE)
 }
 
 \arguments{
@@ -27,6 +27,10 @@ seqGDS2BGEN(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
         a larger value gives higher precision and a larger file}
     \item{compression}{the compression method for the genotype data blocks:
         \code{"zlib"} (default), \code{"zstd"}, or \code{"none"}}
+    \item{compression.level}{the compression level: 1 to 9 for zlib, or 1 to 22
+        for zstd; a higher level gives a smaller file, but it is slower;
+        \code{NULL} for the default, 6 for zlib and 17 for zstd; ignored if
+        \code{compression="none"}}
     \item{sample.id}{\code{NULL} to write the sample IDs stored in the GDS file;
         a character vector to use user-defined sample IDs; or \code{FALSE} to
         write an anonymized bgen file without a sample identifier block}

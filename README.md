@@ -122,6 +122,7 @@ seqGDS2BGEN("example.gds", "out.bgen",
                            # "auto" prefers GP, then DS, then GT
     bits=8,                # number of bits per probability
     compression="zlib",    # "zlib", "zstd" or "none"
+    compression.level=6,   # 1..9 for zlib (6 by default), 1..22 for zstd (17 by default)
     gp.scale="linear"      # "linear" (GP between 0 and 1) or "phred" (phred-scaled GP)
 )
 

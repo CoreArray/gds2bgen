@@ -524,14 +524,24 @@ seqBGEN2GDS <- function(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
 #
 
 seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
-    bits=8L, compression=c("zlib", "zstd", "none"), sample.id=NULL,
-    gp.scale=c("linear", "phred"), block.size=1024L, verbose=TRUE)
+    bits=8L, compression=c("zlib", "zstd", "none"), compression.level=NULL,
+    sample.id=NULL, gp.scale=c("linear", "phred"), block.size=1024L, verbose=TRUE)
 {
     # check
     stopifnot(is.character(out.fn), length(out.fn)==1L, !is.na(out.fn))
     out.fn <- path.expand(out.fn)
     prob.source <- match.arg(prob.source)
     compression <- match.arg(compression)
+    if (is.null(compression.level))
+        compression.level <- switch(compression, zlib=6L, zstd=17L, none=0L)
+    stopifnot(is.numeric(compression.level), length(compression.level)==1L,
+        !is.na(compression.level))
+    n <- switch(compression, zlib=9L, zstd=22L, none=NA)
+    if (!is.na(n) && !(compression.level %in% seq_len(n)))
+    {
+        stop("'compression.level' should be an integer between 1 and ", n,
+            " for ", compression, ".")
+    }
     gp.scale <- match.arg(gp.scale)
     stopifnot(is.numeric(bits), length(bits)==1L, bits>=1L, bits<=32L)
     bits <- as.integer(bits)
@@ -714,7 +724,8 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
         cat("BGEN Output:\n")
         .cat("    file: ", out.fn)
         .cat("    layout version: v1.2")
-        .cat("    compression: ", compression)
+        .cat("    compression: ", compression,
+            if (compression != "none") paste0(" (level ", compression.level, ")"))
         .cat("    # of bits: ", bits)
         .cat("    sample id: ", if (is.null(bgen.sid)) "<anonymized>" else "yes")
         flush.console()
@@ -722,7 +733,7 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
 
     # create the bgen writer (writes the header & sample-id blocks)
     ptr <- .Call(SEQ_BGEN_ExportBegin, out.fn, nSamp, nVar, bgen.sid, bits,
-        compression, FALSE)
+        compression, as.integer(compression.level), FALSE)
 
     # running variant offset, shared with the block callback
     env <- new.env()

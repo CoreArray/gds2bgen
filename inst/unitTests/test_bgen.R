@@ -515,6 +515,46 @@ test.export.GP_block <- function()
 }
 
 
+test.export.compression_level <- function()
+{
+    gds <- .to_gds(.bgen.fn(), float.type="double", prob=TRUE)
+    ref <- .content(gds)
+    md5 <- function(...)
+    {
+        b <- .to_bgen(gds, prob.source="GP", ...)
+        on.exit(unlink(b))
+        unname(tools::md5sum(b))
+    }
+    for (v in list(list("zlib", c(1L, 6L, 9L)), list("zstd", c(1L, 17L, 22L))))
+    {
+        s <- NULL
+        for (i in v[[2L]])
+        {
+            b <- .to_bgen(gds, prob.source="GP", compression=v[[1L]],
+                compression.level=i)
+            checkEquals(seqBGEN_Info(b, verbose=FALSE)$compression, v[[1L]])
+            s <- c(s, unname(tools::md5sum(b)))
+            g <- .to_gds(b, float.type="double", prob=TRUE)
+            checkEquals(.content(g), ref, paste(v[[1L]], i))
+            unlink(c(b, g))
+        }
+        # the level is used (a higher level may not be smaller for tiny blocks)
+        checkTrue(s[1L] != s[3L], v[[1L]])
+    }
+    # default level
+    checkIdentical(md5(), md5(compression.level=6))
+    checkIdentical(md5(compression="zstd"),
+        md5(compression="zstd", compression.level=17))
+    checkIdentical(md5(compression="none"),
+        md5(compression="none", compression.level=9))
+    # invalid level
+    for (i in list(0L, 10L, 1.5, NA_integer_, "6", 1:2))
+        checkException(md5(compression.level=i), silent=TRUE)
+    checkException(md5(compression="zstd", compression.level=23L), silent=TRUE)
+    unlink(gds)
+}
+
+
 test.export.GP_with_3_prob <- function()
 {
     ds <- cbind(c(0, 1), NA, c(2, 0), c(1, NA))
