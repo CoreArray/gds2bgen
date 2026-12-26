@@ -43,9 +43,11 @@ seqBGEN2GDS(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
     \item{ignore.chr.prefix}{a vector of character, indicating the prefix of
         chromosome which should be ignored, e.g., \code{"chr"}; it is not
         case-sensitive}
-    \item{start}{the starting variant if importing part of VCF files}
-    \item{count}{the maximum count of variant if importing part of VCF files,
-        -1 indicates importing to the end}
+    \item{start}{the starting variant if importing part of the bgen file, between
+        1 and the total number of variants}
+    \item{count}{the number of variants if importing part of the bgen file, -1
+        indicates importing to the end; an error if it exceeds the number of
+        variants from \code{start} to the end}
     \item{sample.id}{specify the sample IDs}
     \item{optimize}{if \code{TRUE}, optimize the access efficiency by calling
         \code{\link{cleanup.gds}}}

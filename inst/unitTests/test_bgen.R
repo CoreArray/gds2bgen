@@ -395,9 +395,37 @@ test.start_count <- function()
         }
         unlink(c(b, g))
     }
-    # out of range
-    checkException(.to_gds(.bgen.fn(), start=200L, count=1L), silent=TRUE)
     unlink(fn)
+}
+
+
+test.start_count.range <- function()
+{
+    # 199 variants in the example
+    np <- if (.Platform$OS.type == "windows") 1L else 1:2
+    fn <- tempfile(fileext=".gds")
+    run <- function(...)
+    {
+        tryCatch({
+            seqBGEN2GDS(.bgen.fn(), fn, storage.option="ZIP_RA", ..., verbose=FALSE)
+            .node(fn, "variant.id")
+        }, error=conditionMessage)
+    }
+    for (n in np)
+    {
+        # out of range: a clear message without creating the output file
+        for (st in c(-1L, 0L, 200L))
+            checkTrue(grepl("^'start' .* between 1 and", run(start=st, parallel=n)))
+        checkTrue(grepl("^'count' \\(200\\)", run(count=200L, parallel=n)))
+        checkTrue(grepl("^'count' \\(6\\)", run(start=195L, count=6L, parallel=n)))
+        checkTrue(!file.exists(fn))
+        # the last variants
+        checkIdentical(run(start=195L, count=5L, parallel=n), 195:199)
+        checkIdentical(run(start=195L, parallel=n), 195:199)
+        checkIdentical(run(start=199L, count=1L), 199L)
+        checkIdentical(run(count=199L, parallel=n), 1:199)
+        unlink(fn)
+    }
 }
 
 
@@ -415,6 +443,27 @@ test.parallel <- function()
         unlink(c(g1, g2))
     }
     unlink(c(fn, b))
+}
+
+
+test.parallel.split <- function()
+{
+    # each variant should be assigned to exactly one process
+    for (n in c(2:60, 199L, 1000L, 4097L))
+    {
+        for (p in 2:min(n, 16L))
+        {
+            for (st in c(1L, 7L, 1000L, 200001L))
+            {
+                v <- gds2bgen:::.split_variant(n, p, st)
+                i <- unlist(mapply(function(s, k) s + seq_len(k) - 1, v[[1L]],
+                    v[[2L]], SIMPLIFY=FALSE))
+                msg <- sprintf("count=%d, pnum=%d, start=%d", n, p, st)
+                checkEquals(i, seq.int(st, length.out=n), msg)
+                checkTrue(all(v[[1L]] >= st & v[[1L]] < st + n), msg)
+            }
+        }
+    }
 }
 
 

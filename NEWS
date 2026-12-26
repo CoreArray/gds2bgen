@@ -24,6 +24,11 @@ CHANGES IN VERSION 0.9.7 (2026-12)
       and 'sp.real16u' instead of relying on its version number, and gives a
       clear error message if not
 
+    o bug fix: `seqBGEN2GDS()` running in parallel with 'start' > 1 could miss
+      a variant in rare cases, or fail when there are few variants; 'start' and
+      'count' are now checked before the conversion, with a clear error message
+      if they are out of range
+
     o fix the number of arguments in the registration of 'SEQ_BGEN_Import'
 
 

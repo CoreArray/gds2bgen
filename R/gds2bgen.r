@@ -38,6 +38,17 @@ tm <- function() strftime(Sys.time(), "%Y-%m-%d %H:%M:%S")
     }, error=function(e) FALSE)
 }
 
+# split the variants into 'pnum' parts, in multiples of 8 except the end; each
+# part begins where the previous one ends, so no variant is lost or duplicated;
+# the start of an empty part is still within the range
+.split_variant <- function(count, pnum, start)
+{
+    end <- pmin(ceiling(count * seq_len(pnum) / pnum / 8) * 8, count)
+    end[pnum] <- count
+    st <- c(0, end[-pnum])
+    list(start + pmin(st, count - 1), end - st)
+}
+
 
 #############################################################
 # Get bgen file information
@@ -137,8 +148,8 @@ seqBGEN2GDS <- function(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
     stopifnot(is.logical(dosage), length(dosage)==1L)
     stopifnot(is.logical(prob), length(prob)==1L)
     stopifnot(is.character(ignore.chr.prefix), length(ignore.chr.prefix)>0L)
-    stopifnot(is.numeric(start), length(start)==1L)
-    stopifnot(is.numeric(count), length(count)==1L)
+    stopifnot(is.numeric(start), length(start)==1L, !is.na(start))
+    stopifnot(is.numeric(count), length(count)==1L, !is.na(count))
 
     # get bgen info
     info <- seqBGEN_Info(bgen.fn, verbose=FALSE)
@@ -183,6 +194,22 @@ seqBGEN2GDS <- function(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
     nVariant <- info$num.variant
     if (nSamp <= 0L)
         stop("No sample in the bgen file.")
+
+    # check the range of variants
+    if (start < 1L || start > max(nVariant, 1L))
+    {
+        stop("'start' (", SeqArray:::.pretty(start), ") should be between 1 and ",
+            "the total number of variants (", SeqArray:::.pretty(nVariant), ").")
+    }
+    nAvail <- nVariant - start + 1L
+    if (count < 0L) count <- nAvail
+    if (count > nAvail)
+    {
+        stop("'count' (", SeqArray:::.pretty(count), ") should not be greater than ",
+            "the number of variants from 'start' to the end (",
+            SeqArray:::.pretty(nAvail), "), or use -1 to import to the end.")
+    }
+
     if (!is.null(sample.id))
     {
         stopifnot(is.vector(sample.id))
@@ -208,19 +235,10 @@ seqBGEN2GDS <- function(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
     pnum <- SeqArray:::.NumParallel(parallel)
     if (pnum > 1L)
     {
-        if (start < 1L)
-            stop("'start' should be a positive integer if conversion in parallel.")
-        else if (start > nVariant)
-            stop("'start' should not be greater than the total number of variants.")
-        if (count < 0L)
-            count <- nVariant - start + 1L
-        if (start+count > nVariant+1L)
-            stop("Invalid 'count'.")
-
         if (count >= pnum)
         {
             fn <- sub("^([^.]*).*", "\\1", basename(out.fn))
-            psplit <- SeqArray:::.file_split(count, pnum, start)
+            psplit <- .split_variant(count, pnum, start)
 
             # need unique temporary file names
             ptmpfn <- character()
