@@ -638,8 +638,8 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 					}
 					GDS_Array_AppendData(varGP, nSamp, &F64s[0], svFloat64);
 				}
-				// write data size
-				I32 = max_len;
+				// write data size, i.e., the number of rows stored above
+				I32 = (max_len >= 2) ? (max_len - 1) : max_len;
 				GDS_Array_AppendData(varGPLen, 1, &I32, svInt32);
 			}
 
