@@ -842,6 +842,124 @@ test.export.no_alt <- function()
 }
 
 
+test.export.haploid <- function()
+{
+    # export, and get the ploidy, genotypes and dosages of the bgen file
+    ex <- function(gds, ...)
+    {
+        b <- .to_bgen(gds, ...)
+        i <- seqBGEN_Info(b, scan.ploidy=TRUE, verbose=FALSE)
+        checkTrue(i$unphased)
+        g <- .to_gds(b, geno=TRUE, float.type="double")
+        x <- .seqget(g, "genotype"); dimnames(x) <- NULL
+        d <- .node(g, "annotation/format/DS/data")
+        unlink(c(b, g))
+        list(ploidy=i$ploidy, geno=x, ds=d)
+    }
+    check <- function(geno, ds, x, tol=1e-7)
+    {
+        checkEquals(x$geno, geno)
+        .check_equal(ds, x$ds, tol)
+    }
+
+    # from bgen: haploid and diploid, only haploid
+    p <- cbind(c(255L, 0L), c(0L, 0L), c(51L, 0L), c(NA, NA), c(0L, 255L), c(0L, 0L))
+    z <- c(1L, 1L, 1L, 2L, 2L, 2L)
+    bgen.fn <- tempfile(fileext=".bgen")
+    .write_bgen(bgen.fn, list(p, p), phased=c(FALSE, FALSE),
+        ploidy=list(z, rep(1L, 6L)))
+    gds <- .to_gds(bgen.fn, float.type="double", geno=TRUE, prob=TRUE)
+    v <- .seqget(gds, "genotype"); dimnames(v) <- NULL
+    hard <- cbind(c(0, 1, 1, NA, 1, 2), c(0, 1, 1, NA, 1, 1))
+    ploidy <- data.frame(min=c(1L, 1L), max=c(1L, 2L), num.variant=c(1L, 1L))
+    x <- ex(gds, prob.source="GP")
+    check(v, .node(gds, "annotation/format/DS/data"), x)
+    checkEquals(x$ploidy, ploidy)
+    x <- ex(gds, prob.source="GT")
+    check(v, hard, x)
+    checkEquals(x$ploidy, ploidy)
+    # haploid is unknown from dosages
+    x <- ex(gds, prob.source="DS")
+    checkEquals(x$ploidy, data.frame(min=2L, max=2L, num.variant=2L))
+    unlink(c(bgen.fn, gds))
+
+    # from VCF, the second sample is haploid; and three zeros for missing
+    gds <- .vcf_gds(c("X 1 r1 A G . . . GT:GP 0/1:0,1,0 1:0.2,0.8",
+        "X 2 r2 A G . . . GT:GP 1/1:0,0,1 0:1,0", "X 3 r3 A G . . . GT:GP 0/0:1,0,0 .:0,0",
+        "X 4 r4 A . . . . GT:GP 0/0:1 0:1"))
+    v <- array(c(0, 1, 1, NA, 1, 1, 0, NA, 0, 0, NA, NA, 0, 0, 0, NA), dim=c(2L, 2L, 4L))
+    check(v, cbind(c(1, 1), c(2, 0), c(0, NA), c(0, 0)), ex(gds, prob.source="GT"))
+    v[2L, 2L, 4L] <- 0    # unknown from GP if no ALT
+    check(v, cbind(c(1, 0.8), c(2, 0), c(0, NA), c(0, 0)), ex(gds, prob.source="GP"))
+    # only the haploid sample
+    f <- seqOpen(gds)
+    seqSetFilter(f, sample.sel=2L, variant.sel=1:2, verbose=FALSE)
+    for (s in c("GP", "GT"))
+        check(v[, 2L, 1:2, drop=FALSE], cbind(if (s=="GP") 0.8 else 1, 0), ex(f, prob.source=s))
+    seqClose(f)
+    unlink(gds)
+
+    # from VCF, all samples are haploid: 'genotype/data' has one allele, and GP has
+    # the probabilities of ref and alt
+    v <- array(c(1, NA, 0, NA, 0, NA, NA, NA), dim=c(2L, 2L, 2L))
+    gds <- .vcf_gds(c("Y 1 r1 A G . . . GT:GP 1:0.2,0.8 0:1,0",
+        "Y 2 r2 A G . . . GT:GP 0:1,0 .:.,."))
+    for (s in c("GP", "GT"))
+    {
+        x <- ex(gds, prob.source=s)
+        check(v, cbind(c(if (s=="GP") 0.8 else 1, 0), c(0, NA)), x)
+        checkEquals(x$ploidy, data.frame(min=1L, max=1L, num.variant=2L))
+    }
+    unlink(gds)
+    # phred-scaled
+    gds <- .vcf_gds(c("X 1 r1 A G . . . GT:GP 0/1:99,0,99 1:99,0",
+        "Y 2 r2 A G . . . GT:GP 0:0,99 1:3.0103,3.0103"))
+    x <- ex(gds, prob.source="GP", gp.scale="phred", bits=16L)
+    .check_equal(cbind(c(1, 1), c(0, 0.5)), x$ds, 1e-4, "phred")
+    checkEquals(x$ploidy, ploidy)
+    unlink(gds)
+}
+
+
+test.export.high_ploidy <- function()
+{
+    # GP of triploid samples is written as missing with a warning
+    v1 <- list(alleles=c("A", "G"), ploidy=c(2L, 1L, 2L), phased=FALSE,
+        prob=list(c(255, 0), 0, c(0, 255)))
+    v2 <- list(alleles=c("A", "G"), ploidy=c(3L, 1L, 2L), phased=FALSE,
+        prob=list(c(0, 255, 0), 0, c(0, 0)))
+    bgen.fn <- tempfile(fileext=".bgen")
+    .write_bgen_any(bgen.fn, list(v1, v2))
+    gds <- suppressWarnings(.to_gds(bgen.fn, prob=TRUE, float.type="double"))
+    w <- NULL
+    b <- withCallingHandlers(.to_bgen(gds, prob.source="GP"), warning=function(x) {
+        w <<- c(w, conditionMessage(x)); invokeRestart("muffleWarning")
+    })
+    checkTrue(length(w)==1L && grepl("in 1 variant(s)", w, fixed=TRUE), w)
+    g <- .to_gds(b, float.type="double")
+    .check_equal(cbind(c(0, 1, 1), c(NA, 1, 2)), .node(g, "annotation/format/DS/data"))
+    unlink(c(bgen.fn, gds, b, g))
+
+    # alleles not in 'genotype/data'
+    gds <- .vcf_gds(c("1 1 r1 A G . . . GT 0/1 0/0", "1 2 r2 A G . . . GT 0/1/1 0/0"))
+    e <- .error(.to_bgen(gds, prob.source="GT"))
+    checkTrue(grepl("^1 genotype\\(s\\) have more than 2 allele.*variant.id: 2;", e), e)
+    # not selected
+    f <- seqOpen(gds)
+    seqSetFilter(f, variant.sel=1L, verbose=FALSE)
+    b <- .to_bgen(f, prob.source="GT")
+    seqSetFilter(f, sample.sel=2L, variant.sel=1:2, verbose=FALSE)
+    b <- c(b, .to_bgen(f, prob.source="GT"))
+    seqClose(f)
+    unlink(c(gds, b))
+    # haploid followed by diploid
+    gds <- .vcf_gds(c("X 1 r1 A G . . . GT 0 1", "X 2 r2 A G . . . GT 0/1 0"))
+    e <- .error(.to_bgen(gds, prob.source="GT"))
+    checkTrue(grepl("have more than 1 allele", e), e)
+    unlink(gds)
+}
+
+
 test.export.GP_phred <- function()
 {
     x <- cbind(c(0, 20, 40), c(30, 0, 30), c(50, 20, 0), c(0, 0, 0),

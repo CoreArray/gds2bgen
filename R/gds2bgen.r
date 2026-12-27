@@ -652,6 +652,34 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
         }
     }
 
+    # genotypes: haploid or diploid
+    if (prob.source == "GT")
+    {
+        gt.ploidy <- objdesp.gdsn(index.gdsn(f, "genotype/data"))$dim[1L]
+        if (gt.ploidy > 2L)
+        {
+            stop("The ploidy of 'genotype/data' is ", gt.ploidy,
+                ", but only haploid and diploid are supported.")
+        }
+        # the alleles exceeding the ploidy are not stored in 'genotype/data'
+        n <- index.gdsn(f, "genotype/extra.index", silent=TRUE)
+        if (!is.null(n) && prod(objdesp.gdsn(n)$dim) > 0)
+        {
+            flt <- SeqArray::seqGetFilter(f)
+            n <- matrix(read.gdsn(n), nrow=3L)    # sample, variant, # of alleles
+            i <- which(flt$sample.sel[n[1L, ]] & flt$variant.sel[n[2L, ]])
+            if (length(i))
+            {
+                stop(length(i), " genotype(s) have more than ", gt.ploidy,
+                    " allele(s) (stored in 'genotype/extra'), e.g., variant.id: ",
+                    read.gdsn(index.gdsn(f, "variant.id"), start=n[2L, i[1L]],
+                    count=1L), "; please exclude these variants, use another ",
+                    "'prob.source'", if (gt.ploidy == 1L)
+                    ", or specify 'ploidy=2' in seqVCF2GDS()", ".")
+            }
+        }
+    }
+
     if (prob.source == "GP")
     {
         # read the raw nodes directly, since the GDS files created by earlier
@@ -662,7 +690,8 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
         nSampAll <- length(flt$sample.sel)
         nRow <- prod(objdesp.gdsn(gp_node)$dim) / nSampAll
         # stored rows per variant: 2 (het, alt-hom; from seqBGEN2GDS) or
-        # 3 (ref-hom, het, alt-hom; e.g., from seqVCF2GDS)
+        # 3 (ref-hom, het, alt-hom; e.g., from seqVCF2GDS); for haploid samples,
+        # NaN is after alt (from seqBGEN2GDS), or after ref and alt
         rows_v <- read.gdsn(index.gdsn(f, "annotation/format/GP/@data"))
         if (sum(rows_v) != nRow)
         {
@@ -672,6 +701,12 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
                 stop("Invalid 'annotation/format/GP/@data'.")
         }
         col_beg <- cumsum(rows_v) - rows_v + 1L
+        # whether the probability of ref is not stored; if it is stored, there are
+        # 2 rows (ref, alt) when all samples are haploid
+        n <- get.attr.gdsn(index.gdsn(f, "annotation/format/GP"))
+        gp.no.ref <- grepl("(no prob of ref|not storing prob. of ref)",
+            paste(n$Description, collapse="")) ||
+            !(identical(n$Number, "G") || any(rows_v == 3L))
         # raw indices of the selected samples & variants (in the output order)
         ssel <- which(flt$sample.sel)
         sel <- which(flt$variant.sel)
@@ -684,12 +719,14 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
                 start=i, count=1L), ".")
         if (gp.scale == "phred")
         {
-            # one value per sample is valid only if there is no ALT
-            i <- sel[!(rows_v[sel] %in% c(0L, 3L) | (no.alt & rows_v[sel] == 1L))]
+            # one value per sample is valid only if there is no ALT, and two values
+            # are valid only if all samples are haploid
+            i <- sel[!(rows_v[sel] %in% c(0L, if (!gp.no.ref) 2:3) |
+                (no.alt & rows_v[sel] == 1L))]
             if (length(i))
             {
-                stop("gp.scale=\"phred\" requires three values per sample in ",
-                    "'annotation/format/GP', ", .eg(i[1L]))
+                stop("gp.scale=\"phred\" requires three values per sample (or two ",
+                    "values if haploid) in 'annotation/format/GP', ", .eg(i[1L]))
             }
         }
 
@@ -725,6 +762,68 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
             }
             gp
         }
+
+        # get the probabilities (3 x nSamp) of a variant from GP (nSamp x L), all
+        # NaN if missing, and the third row is NaN if haploid (ref, alt)
+        .gp2prob <- function(x, no.alt)
+        {
+            L <- ncol(x)
+            prob <- matrix(NaN, 3L, nSamp)
+            if (L == 1L && no.alt)
+            {
+                # ref-hom is the only genotype
+                ok <- !is.na(x[, 1L])
+                # zero probability for missing, as three zeros below
+                if (gp.scale == "linear") ok <- ok & x[, 1L] > 0
+                prob[, ok] <- c(1, 0, 0)
+                return(prob)
+            }
+            if (gp.no.ref)
+            {
+                if (L < 1L) return(prob)
+                # het (or alt if haploid) and alt-hom
+                p2 <- x[, 1L]; p3 <- if (L > 1L) x[, 2L] else rep(NaN, nSamp)
+                hap <- !is.na(p2) & is.na(p3)
+                dip <- !is.na(p2) & !is.na(p3)
+            } else {
+                if (L < 2L) return(prob)
+                if (gp.scale == "phred")
+                {
+                    # -10*log10(p) up to a constant for each sample
+                    m <- pmin(x[, 1L], x[, 2L], na.rm=TRUE)
+                    if (L > 2L) m <- pmin(m, x[, 3L], na.rm=TRUE)
+                    x <- 10^((m - x) / 10)
+                    x <- x / rowSums(x, na.rm=TRUE)
+                }
+                p2 <- x[, 2L]; p3 <- if (L > 2L) x[, 3L] else rep(NaN, nSamp)
+                hap <- !is.na(x[, 1L]) & !is.na(p2) & is.na(p3)
+                dip <- !is.na(p2) & !is.na(p3)
+                if (gp.scale == "phred")
+                {
+                    dip <- dip & !is.na(x[, 1L])
+                } else {
+                    # all zero probabilities for missing, e.g., from VCF
+                    z <- x[, 1L] %in% 0 & p2 == 0
+                    hap <- hap & !z
+                    dip <- dip & !(z & p3 == 0)
+                }
+            }
+            # more probabilities if ploidy > 2
+            n <- if (gp.no.ref) 2L else 3L
+            if (L > n)
+            {
+                high <- dip & !is.na(x[, n+1L])
+                dip <- dip & !high
+                if (any(high)) env$n.high <- env$n.high + 1L
+            }
+            prob[1L, dip] <- 1 - p2[dip] - p3[dip]
+            prob[2L, dip] <- p2[dip]
+            prob[3L, dip] <- p3[dip]
+            prob[1L, hap] <- 1 - p2[hap]
+            prob[2L, hap] <- p2[hap]
+            prob
+        }
+
         # check the first variant with GP before creating the output file
         i <- sel[rows_v[sel] > 0L]
         if (length(i)) .read_gp(i[1L])
@@ -763,6 +862,7 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
     # running variant offset, shared with the block callback
     env <- new.env()
     env$off <- 0L
+    env$n.high <- 0L    # the number of variants with ploidy > 2
 
     # get the dosages (nSamp x k) of a block; SeqArray returns a list of 'length'
     # and 'data' instead of a matrix, if any variant in the block has no dosage
@@ -820,11 +920,22 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
 
     } else if (prob.source == "GT") {
         SeqArray::seqBlockApply(f, varnm, function(x) {
-            # x: array of dim c(2, nSamp, k); 0=ref, 1=alt, NA=missing
+            # x: array of dim c(ploidy, nSamp, k); 0=ref, 1=alt, NA=missing
             k <- dim(x)[3L]
-            cnt <- x[1L,,] + x[2L,,]     # nSamp x k
+            a <- x[1L,,]
+            cnt <- if (gt.ploidy > 1L) a + x[2L,,] else rep(NA_integer_, nSamp*k)
             dim(cnt) <- c(nSamp, k)
-            .flush(.cnt2prob(cnt, k), k)
+            prob <- .cnt2prob(cnt, k)
+            # haploid (ref, alt): the second allele is missing
+            i <- !is.na(a)
+            if (gt.ploidy > 1L) i <- i & is.na(x[2L,,])
+            i <- which(i)
+            if (length(i))
+            {
+                prob[3*i - 2] <- as.double(a[i] == 0L)
+                prob[3*i - 1] <- as.double(a[i] == 1L)
+            }
+            .flush(prob, k)
         }, margin="by.variant", as.is="none", bsize=.bsize(3*nSamp))
 
     } else {  # GP, reconstruct full genotype probabilities, lossless if linear
@@ -838,37 +949,9 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
                 gp <- .read_gp(run)
                 for (r in run)
                 {
-                    L <- rows_v[r]
                     k <- col_beg[r] - col_beg[run[1L]]   # columns before the variant
-                    prob <- matrix(NaN, 3L, nSamp)
-                    if (L == 1L && no.alt[env$off + 1L])
-                    {
-                        # ref-hom is the only genotype
-                        ok <- !is.na(gp[, k+1L])
-                        # zero probability for missing, as three zeros below
-                        if (gp.scale == "linear") ok <- ok & gp[, k+1L] > 0
-                        prob[, ok] <- c(1, 0, 0)
-                    } else if (gp.scale == "phred")
-                    {
-                        if (L == 3L)
-                        {
-                            # -10*log10(p) up to a constant for each sample
-                            x <- gp[, k+1:3, drop=FALSE]
-                            x <- 10^((pmin(x[,1L], x[,2L], x[,3L]) - x) / 10)
-                            prob <- t(x / rowSums(x))
-                        }
-                    } else if (L >= 2L)
-                    {
-                        het <- gp[, k+L-1L]; altp <- gp[, k+L]
-                        ok <- !is.na(het) & !is.na(altp)
-                        # three zero probabilities for missing, e.g., from VCF;
-                        # no ref-hom probability to check if L is 2
-                        if (L == 3L)
-                            ok <- ok & !(gp[, k+1L] %in% 0 & het == 0 & altp == 0)
-                        prob[1L, ok] <- 1 - het[ok] - altp[ok]
-                        prob[2L, ok] <- het[ok]
-                        prob[3L, ok] <- altp[ok]
-                    }
+                    prob <- .gp2prob(gp[, k + seq_len(rows_v[r]), drop=FALSE],
+                        no.alt[env$off + 1L])
                     .flush(array(prob, dim=c(3L, nSamp, 1L)), 1L)
                 }
             }
@@ -880,6 +963,12 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
 
     if (verbose)
         .cat("Done.  ##> ", tm())
+
+    if (env$n.high > 0L)
+    {
+        warning("Ploidy > 2 is not supported in ", env$n.high,
+            " variant(s), written as missing.", call.=FALSE)
+    }
 
     invisible(normalizePath(out.fn))
 }

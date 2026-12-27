@@ -1097,8 +1097,8 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 //     SEQ_BGEN_ExportBegin() -> writes the offset/header/sample-id blocks
 //     SEQ_BGEN_ExportData()  -> appends a block of (bi-allelic) variants
 //     SEQ_BGEN_ExportEnd()   -> flushes & closes the stream
-// Only bi-allelic, diploid, unphased data (BGEN layout v1.2) is supported in
-// this MVP, mirroring the bi-allelic limitation of the import path.
+// Only bi-allelic, haploid or diploid, unphased data (BGEN layout v1.2) is
+// supported in this MVP.
 
 /// The on-disk BGEN writer state attached to an R external pointer
 struct CBGenWriter
@@ -1230,7 +1230,9 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_ExportData(SEXP Ptr, SEXP Chr, SEXP Pos,
 		const size_t nSamp = ctx.number_of_samples;
 		const size_t nVar = Rf_xlength(Pos);
 
-		// Prob is a numeric array, dim = c(3, nSamp, nVar), column-major
+		// Prob is a numeric array, dim = c(3, nSamp, nVar), column-major:
+		// (ref-hom, het, alt-hom) for diploid, (ref, alt, NaN) for haploid, and
+		// all NaN for missing
 		double *prob = REAL(Prob);
 		if ((size_t)Rf_xlength(Prob) != 3 * nSamp * nVar)
 			throw ErrCoreArray("Internal: 'prob' has an unexpected length.");
@@ -1261,36 +1263,49 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_ExportData(SEXP Ptr, SEXP Chr, SEXP Pos,
 			bgen::GenotypeDataBlockWriter writer(&w->buf1, &w->buf2, raw_ctx, w->bits);
 			writer.initialise(nSamp, nAlleles);
 			double *p = prob + 3 * nSamp * v;
+			// the ploidy of missing genotypes is unknown: haploid if all of the
+			// other samples are haploid, otherwise diploid
+			size_t n_hap = 0, n_dip = 0;
+			for (size_t i=0; i < nSamp; i++)
+			{
+				if (p[3*i]!=p[3*i] || p[3*i+1]!=p[3*i+1]) continue;
+				if (p[3*i+2]!=p[3*i+2]) n_hap++; else n_dip++;
+			}
+			const int miss_ploidy = (n_hap > 0 && n_dip == 0) ? 1 : 2;
 			for (size_t i=0; i < nSamp; i++, p+=3)
 			{
+				const bool missing = (p[0]!=p[0] || p[1]!=p[1]);
+				const int ploidy = missing ? miss_ploidy : ((p[2]!=p[2]) ? 1 : 2);
+				const int n = ploidy + 1;  // the number of probabilities
 				writer.set_sample(i);
-				writer.set_number_of_entries(2, 3,
+				writer.set_number_of_entries(ploidy, n,
 					genfile::ePerUnorderedGenotype, genfile::eProbability);
-				if (p[0]!=p[0] || p[1]!=p[1] || p[2]!=p[2])  // any NaN => missing
+				if (missing)
 				{
-					for (uint32_t e=0; e < 3; e++)
+					for (int e=0; e < n; e++)
 						writer.set_value(e, genfile::MissingValue());
 				} else {
-					// clamp to [0,1] and renormalize so the 3 probs sum to 1
+					// clamp to [0,1] and renormalize so the probs sum to 1
 					double g[3];
 					double s = 0;
-					for (int e=0; e < 3; e++)
+					for (int e=0; e < n; e++)
 					{
 						double x = p[e];
 						if (x < 0) x = 0; else if (x > 1) x = 1;
 						g[e] = x; s += x;
 					}
-					if (s > 0)
-						{ g[0]/=s; g[1]/=s; g[2]/=s; }
-					else
-						{ g[0]=1; g[1]=g[2]=0; }
-					for (uint32_t e=0; e < 3; e++)
+					for (int e=0; e < n; e++)
+					{
+						if (s > 0) g[e] /= s; else g[e] = (e == 0) ? 1 : 0;
 						writer.set_value(e, g[e]);
+					}
 				}
 			}
 			writer.finalise();
 			// the data size (4 bytes) followed by the data
 			std::pair<genfile::byte_t const*, genfile::byte_t const*> r = writer.repr();
+			// the bgen library sets the phased flag if all samples are haploid
+			const_cast<genfile::byte_t*>(r.first)[4 + 8 + nSamp] = 0;
 			if (compression != bgen::e_NoCompression)
 			{
 				// compressed size + 4, uncompressed size, and compressed data

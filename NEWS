@@ -87,6 +87,15 @@ CHANGES IN VERSION 0.9.7 (2026-12)
       imported without an error if an uncompressed file is truncated in the last
       variant
 
+    o `seqGDS2BGEN()` writes haploid samples with ploidy = 1 when the source is GP
+      or GT; previously, they were written as missing
+
+    o bug fix: `seqGDS2BGEN()` exported wrong probabilities from the GDS files of
+      `seqVCF2GDS()`, if all samples are haploid at a variant with GP
+
+    o `seqGDS2BGEN()` with ploidy > 2: GP is written as missing with a warning, and
+      GT results in an error; previously, wrong genotypes were exported
+
     o clear error messages with the file name and the variant instead of
       "BGenError", if the file is empty, truncated, corrupted or not a bgen file
 

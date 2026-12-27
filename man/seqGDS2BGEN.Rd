@@ -45,10 +45,20 @@ seqGDS2BGEN(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
 }
 
 \details{
-    Only bi-allelic, diploid variants are supported, mirroring the bi-allelic
-    limitation of the import path; multiallelic sites should be split first. If
-    a variant has no alternate allele (ALT is \code{"."} in the VCF file), it is
-    written as a bi-allelic variant with the second allele \code{"."}.
+    Only bi-allelic variants, and haploid or diploid samples are supported;
+    multiallelic sites should be split first. If a variant has no alternate allele
+    (ALT is \code{"."} in the VCF file), it is written as a bi-allelic variant with
+    the second allele \code{"."}.
+
+    Haploid samples (e.g., males in the non-PAR region of chromosome X) are written
+    with ploidy = 1 when \code{prob.source} is \code{"GP"} or \code{"GT"}. A
+    genotype is haploid if only the second allele is missing, so a partially missing
+    diploid genotype like \code{1/.} is also written as haploid. When
+    \code{prob.source="DS"}, all samples are written as diploid, since haploid is
+    unknown from the dosages, e.g., a haploid sample with a dosage of 1 is written
+    as heterozygous. The ploidy of a missing genotype is 1 if all of the other
+    samples are haploid at the variant, otherwise 2. If the ploidy is greater than
+    2, GP is written as missing with a warning, and it is an error for GT.
 
     GP is defined as the phred-scaled genotype posterior probabilities in the
     VCF specification v4.2, and as the probabilities between 0 and 1 since v4.3,

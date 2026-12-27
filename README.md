@@ -129,7 +129,7 @@ seqGDS2BGEN("example.gds", "out.bgen",
 seqBGEN_Info("out.bgen")
 ```
 
-Only bi-allelic, diploid variants are supported. When an opened
+Only bi-allelic variants, and haploid or diploid samples are supported. When an opened
 `SeqVarGDSClass` object is passed, the current sample/variant filter is honored.
 
 
