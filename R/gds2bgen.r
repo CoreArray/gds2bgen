@@ -541,7 +541,8 @@ seqBGEN2GDS <- function(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
 
 seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
     bits=8L, compression=c("zlib", "zstd", "none"), compression.level=NULL,
-    sample.id=NULL, gp.scale=c("linear", "phred"), block.size=1024L, verbose=TRUE)
+    sample.id=NULL, gp.scale=c("linear", "phred"), phased=FALSE, block.size=1024L,
+    verbose=TRUE)
 {
     # check
     stopifnot(is.character(out.fn), length(out.fn)==1L, !is.na(out.fn))
@@ -559,6 +560,16 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
             " for ", compression, ".")
     }
     gp.scale <- match.arg(gp.scale)
+    stopifnot(is.logical(phased), length(phased)==1L, !is.na(phased))
+    if (phased)
+    {
+        if (!(prob.source %in% c("auto", "GT")))
+        {
+            stop("phased=TRUE requires prob.source=\"GT\", since the phase is ",
+                "available for the integer genotypes only.")
+        }
+        prob.source <- "GT"
+    }
     stopifnot(is.numeric(bits), length(bits)==1L, bits>=1L, bits<=32L)
     bits <- as.integer(bits)
     stopifnot(is.numeric(block.size), length(block.size)==1L, block.size>=1L)
@@ -661,6 +672,9 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
             stop("The ploidy of 'genotype/data' is ", gt.ploidy,
                 ", but only haploid and diploid are supported.")
         }
+        # no phase if all samples are haploid
+        if (phased && gt.ploidy > 1L && !.has("phase/data"))
+            stop("'phase/data' is not available for phased=TRUE.")
         # the alleles exceeding the ploidy are not stored in 'genotype/data'
         n <- index.gdsn(f, "genotype/extra.index", silent=TRUE)
         if (!is.null(n) && prod(objdesp.gdsn(n)$dim) > 0)
@@ -851,18 +865,20 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
         .cat("    compression: ", compression,
             if (compression != "none") paste0(" (level ", compression.level, ")"))
         .cat("    # of bits: ", bits)
+        .cat("    phased: ", if (phased) "yes" else "no")
         .cat("    sample id: ", if (is.null(bgen.sid)) "<anonymized>" else "yes")
         flush.console()
     }
 
     # create the bgen writer (writes the header & sample-id blocks)
     ptr <- .Call(SEQ_BGEN_ExportBegin, out.fn, nSamp, nVar, bgen.sid, bits,
-        compression, as.integer(compression.level), FALSE)
+        compression, as.integer(compression.level))
 
     # running variant offset, shared with the block callback
     env <- new.env()
     env$off <- 0L
     env$n.high <- 0L    # the number of variants with ploidy > 2
+    env$n.unphased <- 0L    # the number of variants not phased when phased=TRUE
 
     # get the dosages (nSamp x k) of a block; SeqArray returns a list of 'length'
     # and 'data' instead of a matrix, if any variant in the block has no dosage
@@ -901,11 +917,11 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
     .bsize <- function(n) max(as.integer(min(block.size, 2^28 / (8*n))), 1L)
 
     # flush a block of variants to the bgen file
-    .flush <- function(prob, k)
+    .flush <- function(prob, k, phased=logical(k))
     {
         idx <- env$off + seq_len(k)
         .Call(SEQ_BGEN_ExportData, ptr, chr[idx], pos[idx], rsid[idx],
-            ref[idx], alt[idx], prob)
+            ref[idx], alt[idx], prob, phased)
         env$off <- env$off + k
         invisible()
     }
@@ -919,23 +935,38 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
         }, margin="by.variant", as.is="none", bsize=.bsize(3*nSamp))
 
     } else if (prob.source == "GT") {
-        SeqArray::seqBlockApply(f, varnm, function(x) {
+        nm <- c(gt=varnm, if (phased && gt.ploidy > 1L) c(phase="phase"))
+        SeqArray::seqBlockApply(f, nm, function(x) {
+            if (is.list(x)) { phase <- x$phase; x <- x$gt }
             # x: array of dim c(ploidy, nSamp, k); 0=ref, 1=alt, NA=missing
             k <- dim(x)[3L]
             a <- x[1L,,]
-            cnt <- if (gt.ploidy > 1L) a + x[2L,,] else rep(NA_integer_, nSamp*k)
-            dim(cnt) <- c(nSamp, k)
+            b <- if (gt.ploidy > 1L) x[2L,,] else rep(NA_integer_, nSamp*k)
+            cnt <- a + b
+            dim(a) <- dim(b) <- dim(cnt) <- c(nSamp, k)
             prob <- .cnt2prob(cnt, k)
             # haploid (ref, alt): the second allele is missing
-            i <- !is.na(a)
-            if (gt.ploidy > 1L) i <- i & is.na(x[2L,,])
-            i <- which(i)
+            i <- which(!is.na(a) & is.na(b))
             if (length(i))
             {
                 prob[3*i - 2] <- as.double(a[i] == 0L)
                 prob[3*i - 1] <- as.double(a[i] == 1L)
             }
-            .flush(prob, k)
+            ph <- logical(k)
+            if (phased)
+            {
+                # a bgen variant is either phased or unphased for all samples, and
+                # the phase matters for heterozygous genotypes only
+                ph <- if (gt.ploidy > 1L)
+                    colSums((a != b) & (phase == 0L), na.rm=TRUE) == 0
+                else
+                    rep(TRUE, k)
+                env$n.unphased <- env$n.unphased + sum(!ph)
+                # alt on each haplotype, NA for missing
+                prob[1L,,ph] <- a[, ph]
+                prob[2L,,ph] <- b[, ph]
+            }
+            .flush(prob, k, ph)
         }, margin="by.variant", as.is="none", bsize=.bsize(3*nSamp))
 
     } else {  # GP, reconstruct full genotype probabilities, lossless if linear
@@ -964,6 +995,11 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
     if (verbose)
         .cat("Done.  ##> ", tm())
 
+    if (env$n.unphased > 0L)
+    {
+        warning(env$n.unphased, " of ", nVar, " variant(s) have unphased ",
+            "heterozygous genotypes, written as unphased.", call.=FALSE)
+    }
     if (env$n.high > 0L)
     {
         warning("Ploidy > 2 is not supported in ", env$n.high,

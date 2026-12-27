@@ -8,7 +8,8 @@
 \usage{
 seqGDS2BGEN(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
     bits=8L, compression=c("zlib", "zstd", "none"), compression.level=NULL,
-    sample.id=NULL, gp.scale=c("linear", "phred"), block.size=1024L, verbose=TRUE)
+    sample.id=NULL, gp.scale=c("linear", "phred"), phased=FALSE, block.size=1024L,
+    verbose=TRUE)
 }
 
 \arguments{
@@ -38,6 +39,10 @@ seqGDS2BGEN(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
         probabilities are from GP: \code{"linear"} (default) for the
         probabilities between 0 and 1, or \code{"phred"} for the phred-scaled
         probabilities; see Details}
+    \item{phased}{if \code{TRUE}, write the phased genotypes in \code{"genotype"}
+        and \code{"phase"} as haplotype probabilities (0 or 1), and
+        \code{prob.source} should be \code{"GT"} or \code{"auto"}; if
+        \code{FALSE} (default), write an unphased bgen file; see Details}
     \item{block.size}{the maximum number of variants processed in each block;
         fewer variants are used if there are many samples, to limit the memory
         usage}
@@ -77,6 +82,12 @@ seqGDS2BGEN(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
 
     When \code{prob.source="GT"}, the integer genotype is written as a
     deterministic (0/1) probability for the called genotype.
+
+    When \code{phased=TRUE}, a variant is written as phased if all of its
+    heterozygous genotypes are phased; otherwise the variant is written as unphased
+    with a warning, since the phased status in the bgen file is the same for all
+    samples of a variant. Not all programs support phased bgen files. The phase is
+    not available for GP and DS.
 
     Missing genotypes are written as missing probabilities in the bgen file. If
     all of the three probabilities in GP are zero, it is a missing genotype when

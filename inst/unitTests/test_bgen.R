@@ -921,6 +921,65 @@ test.export.haploid <- function()
 }
 
 
+test.export.phased <- function()
+{
+    row <- function(i, ...) paste("1", i, paste0("r", i), "A G . . . GT", ...)
+    gds <- .vcf_gds(c(row(1L, "0|1", "1|0"), row(2L, "1|1", ".|."),
+        row(3L, "0/1", "1|0"),        # unphased
+        row(4L, "0/0", "0|1"),        # no need to phase a homozygous genotype
+        row(5L, "1|0", "1"),          # haploid
+        row(6L, "0/0", "1/1")))
+    v <- .seqget(gds, "genotype"); dimnames(v) <- NULL
+    v[, 2L, 3L] <- 0:1    # no order of the alleles if unphased
+    w <- NULL
+    for (bs in c(1L, 4L, 1024L))
+    {
+        b <- withCallingHandlers(.to_bgen(gds, phased=TRUE, bits=1L, block.size=bs),
+            warning=function(x) {
+                w <<- conditionMessage(x); invokeRestart("muffleWarning")
+            })
+        checkTrue(grepl("^1 of 6 variant", w), w)
+        checkIdentical(seqBGEN_Info(b, verbose=FALSE)$unphased, FALSE)
+        g <- .to_gds(b, geno=TRUE)
+        x <- .seqget(g, "genotype"); dimnames(x) <- NULL
+        checkEquals(x, v, "genotype")
+        checkEquals(.node(g, "phase/data"), cbind(1, 1, 0, 1, c(1, 0), 1), "phase")
+        # export again
+        f <- seqOpen(g)
+        seqSetFilter(f, variant.sel=c(1L, 2L, 4L, 5L), verbose=FALSE)
+        b2 <- .to_bgen(f, phased=TRUE, prob.source="GT")
+        seqClose(f)
+        g2 <- .to_gds(b2, geno=TRUE)
+        x <- .seqget(g2, "genotype"); dimnames(x) <- NULL
+        checkEquals(x, v[,, c(1L, 2L, 4L, 5L)], "genotype")
+        unlink(c(b, g, b2, g2))
+    }
+
+    # unphased by default
+    b <- .to_bgen(gds, prob.source="GT")
+    checkIdentical(seqBGEN_Info(b, verbose=FALSE)$unphased, TRUE)
+    g <- .to_gds(b, geno=TRUE)
+    checkEquals(sum(.node(g, "phase/data")), 0)
+    checkEquals(colSums(.seqget(g, "genotype")), colSums(v), check.attributes=FALSE)
+    unlink(c(b, g))
+
+    # the phase is not available
+    checkTrue(grepl("requires prob.source=\"GT\"",
+        .error(.to_bgen(gds, prob.source="GP", phased=TRUE)), fixed=TRUE))
+    unlink(gds)
+    gds <- .to_gds(.bgen.fn())
+    checkException(.to_bgen(gds, phased=TRUE), silent=TRUE)
+    unlink(gds)
+
+    # all samples are haploid
+    gds <- .vcf_gds(c("Y 1 r1 A G . . . GT 0 1", "Y 2 r2 A G . . . GT 1 ."))
+    b <- .to_bgen(gds, phased=TRUE)
+    g <- .to_gds(b, geno=TRUE)
+    checkEquals(as.vector(.seqget(g, "genotype")), c(0, NA, 1, NA, 1, NA, NA, NA))
+    unlink(c(gds, b, g))
+}
+
+
 test.export.high_ploidy <- function()
 {
     # GP of triploid samples is written as missing with a warning

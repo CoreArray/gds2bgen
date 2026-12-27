@@ -93,6 +93,9 @@ CHANGES IN VERSION 0.9.7 (2026-12)
     o bug fix: `seqGDS2BGEN()` exported wrong probabilities from the GDS files of
       `seqVCF2GDS()`, if all samples are haploid at a variant with GP
 
+    o new argument 'phased' in `seqGDS2BGEN()`: `phased=TRUE` writes the phased
+      genotypes (GT) to a phased bgen file; unphased by default as before
+
     o `seqGDS2BGEN()` with ploidy > 2: GP is written as missing with a warning, and
       GT results in an error; previously, wrong genotypes were exported
 
