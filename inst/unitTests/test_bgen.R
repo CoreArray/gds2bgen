@@ -167,7 +167,7 @@ library(gds2bgen)
     target <- as.vector(target); current <- as.vector(current)
     checkIdentical(length(target), length(current), msg)
     checkIdentical(is.na(target), is.na(current), paste(msg, "(missing values)"))
-    checkTrue(max(abs(target - current), na.rm=TRUE) <= tolerance, msg)
+    checkTrue(max(0, abs(target - current), na.rm=TRUE) <= tolerance, msg)
 }
 
 # a SeqArray file with three genotype probabilities (ref-hom, het, alt-hom)
@@ -1169,6 +1169,87 @@ test.export.DS_absent <- function()
     checkTrue(grepl("variant.id: 2", m, fixed=TRUE), m)
     checkTrue(!file.exists(b))
     unlink(g)
+}
+
+
+test.export.auto <- function()
+{
+    # GDS from VCF with GP and DS in the header; NULL for no data
+    vcf <- function(gp, ds)
+    {
+        fn <- tempfile(fileext=".vcf"); on.exit(unlink(fn))
+        writeLines(c("##fileformat=VCFv4.3",
+            "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"GT\">",
+            "##FORMAT=<ID=GP,Number=G,Type=Float,Description=\"GP\">",
+            "##FORMAT=<ID=DS,Number=A,Type=Float,Description=\"DS\">",
+            paste(c("#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO",
+                "FORMAT", "s1", "s2"), collapse="\t"),
+            vapply(seq_along(gp), function(i) {
+                g <- c("0/1", "1/1")
+                if (!is.null(gp[[i]])) g <- paste(g, gp[[i]], sep=":")
+                if (!is.null(ds[[i]])) g <- paste(g, ds[[i]], sep=":")
+                paste(c("1", i, paste0("rs", i), "A", "G", ".", ".", ".",
+                    paste(c("GT", if (!is.null(gp[[i]])) "GP",
+                        if (!is.null(ds[[i]])) "DS"), collapse=":"), g), collapse="\t")
+            }, "")), fn)
+        gds <- tempfile(fileext=".gds")
+        seqVCF2GDS(fn, gds, verbose=FALSE)
+        gds
+    }
+    # the source shown in the output, the dosages in the bgen file, and warnings
+    check <- function(gds, source, ds, warn=NULL, ...)
+    {
+        b <- tempfile(fileext=".bgen")
+        w <- NULL
+        s <- capture.output(withCallingHandlers(seqGDS2BGEN(gds, b, bits=16L, ...),
+            warning=function(x) {
+                w <<- c(w, conditionMessage(x)); invokeRestart("muffleWarning")
+            }))
+        checkTrue(any(grepl(paste0("probability source: ", source, " "), s)), source)
+        g <- .to_gds(b, float.type="double")
+        .check_equal(ds, .node(g, "annotation/format/DS/data"), 1e-4, source)
+        checkIdentical(length(w), length(warn), "warning")
+        if (!is.null(warn)) checkTrue(grepl(warn, w, fixed=TRUE), w)
+        unlink(c(b, g))
+    }
+    gp <- c("0.2,0.8,0", "0,0,1"); ds <- c("0.6", "1.9")
+    no <- list(NULL, NULL); gt <- cbind(c(1, 2), c(1, 2))
+
+    # only defined in the header, or all values are missing
+    for (v in list(NULL, c(".", "."), c(".,.,.", ".,.,.")))
+    {
+        g <- vcf(list(v, v), no)
+        check(g, "GT", gt)
+        unlink(g)
+        g <- vcf(list(v, v), list(ds, ds))
+        check(g, "DS", cbind(c(0.6, 1.9), c(0.6, 1.9)))
+        unlink(g)
+    }
+    g <- vcf(no, list(c(".", "."), NULL))
+    check(g, "GT", gt)
+    # GP is used if it is specified
+    check(g, "GP", matrix(NA_real_, 2L, 2L), "GP' for 2 of 2 variant", prob.source="GP")
+    unlink(g)
+
+    # GP in some variants, and with a filter
+    g <- vcf(list(NULL, gp, c(".,.,.", "0,0,1")), list(ds, NULL, NULL))
+    check(g, "GP", cbind(NA, c(0.8, 2), c(NA, 2)), "GP' for 1 of 3 variant")
+    f <- seqOpen(g)
+    seqSetFilter(f, variant.sel=2:3, verbose=FALSE)
+    check(f, "GP", cbind(c(0.8, 2), c(NA, 2)))
+    seqSetFilter(f, variant.sel=1L, verbose=FALSE)
+    check(f, "DS", cbind(c(0.6, 1.9)))
+    seqSetFilter(f, variant.sel=3L, sample.sel=1L, verbose=FALSE)
+    check(f, "GT", matrix(1))
+    seqClose(f)
+    unlink(g)
+
+    # the first one is used if all values are missing in GP and DS without GT
+    b <- tempfile(fileext=".bgen")
+    .write_bgen(b, list(matrix(NA_integer_, 2L, 3L)), phased=FALSE)
+    g <- .to_gds(b, prob=TRUE)
+    check(g, "GP", matrix(NA_real_, 3L, 1L))
+    unlink(c(b, g))
 }
 
 

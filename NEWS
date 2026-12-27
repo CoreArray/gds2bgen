@@ -93,6 +93,11 @@ CHANGES IN VERSION 0.9.7 (2026-12)
     o bug fix: `seqGDS2BGEN()` exported wrong probabilities from the GDS files of
       `seqVCF2GDS()`, if all samples are haploid at a variant with GP
 
+    o bug fix: `seqGDS2BGEN(, prob.source="auto")` wrote all genotypes as missing
+      without a warning, if GP or DS has no data (e.g., only defined in the header
+      of the VCF file); it uses the next available source now. A warning is given
+      if any variant has no GP
+
     o new argument 'phased' in `seqGDS2BGEN()`: `phased=TRUE` writes the phased
       genotypes (GT) to a phased bgen file; unphased by default as before
 

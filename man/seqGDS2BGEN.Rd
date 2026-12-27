@@ -23,7 +23,8 @@ seqGDS2BGEN(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
         \code{"annotation/format/DS"} (lossy, see Details); \code{"GT"} uses the
         integer genotypes in \code{"genotype"} as hard calls (lossy);
         \code{"auto"} (the default) selects the first available among GP, DS and
-        GT, in that order}
+        GT, in that order, and GP and DS are not available if all of the values
+        are missing for the selected samples and variants}
     \item{bits}{the number of bits used to store each probability (1--32);
         a larger value gives higher precision and a larger file}
     \item{compression}{the compression method for the genotype data blocks:
@@ -77,8 +78,10 @@ seqGDS2BGEN(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
     is mapped deterministically to genotype probabilities that reproduce the
     dosage: \eqn{(1-d, d, 0)} when \eqn{d \le 1}, and \eqn{(0, 2-d, d-1)} when
     \eqn{d > 1}. This is lossy because the original heterozygous/homozygous split
-    cannot be recovered from a dosage alone. If a variant has no dosage at all
-    (e.g., no DS in the VCF file), it is written as missing with a warning.
+    cannot be recovered from a dosage alone.
+
+    If a variant has no GP or DS at all (e.g., no DS in the VCF file), it is written
+    as missing with a warning when the source is GP or DS.
 
     When \code{prob.source="GT"}, the integer genotype is written as a
     deterministic (0/1) probability for the called genotype.

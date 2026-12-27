@@ -625,14 +625,57 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
         bgen.sid <- as.character(sample.id)
     }
 
-    # resolve "auto": prefer GP (lossless), then DS, then GT
     .has <- function(p) !is.null(index.gdsn(f, p, silent=TRUE))
+    flt <- SeqArray::seqGetFilter(f)
+    # the number of rows in the FORMAT field stored for each variant (all variants)
+    .num_row <- function(p)
+    {
+        nRow <- prod(objdesp.gdsn(index.gdsn(f, paste0(p, "/data")))$dim) /
+            length(flt$sample.sel)
+        n <- read.gdsn(index.gdsn(f, paste0(p, "/@data")))
+        if (sum(n) != nRow)
+        {
+            # earlier seqBGEN2GDS also counted the omitted ref-hom probability in GP
+            n <- ifelse(n >= 2L, n - 1L, n)
+            if (sum(n) != nRow) stop("Invalid '", p, "/@data'.")
+        }
+        n
+    }
+    # whether there is any non-missing value for the selected samples and variants
+    .has_value <- function(p)
+    {
+        node <- index.gdsn(f, paste0(p, "/data"), silent=TRUE)
+        if (is.null(node) || !.has(paste0(p, "/@data"))) return(FALSE)
+        n <- .num_row(p)
+        st <- cumsum(n) - n + 1L
+        # usually return at the first variant
+        for (i in which(flt$variant.sel & n > 0L))
+        {
+            x <- as.matrix(read.gdsn(node, start=c(1L, st[i]), count=c(-1L, n[i])))
+            dim(x) <- c(length(flt$sample.sel), n[i])
+            if (!all(is.na(x[flt$sample.sel, ]))) return(TRUE)
+        }
+        FALSE
+    }
+
+    # resolve "auto": prefer GP (lossless), then DS, then GT; GP and DS could have no
+    # data, e.g., only defined in the header of the VCF file
     if (prob.source == "auto")
     {
-        if (.has("annotation/format/GP")) prob.source <- "GP"
-        else if (.has("annotation/format/DS")) prob.source <- "DS"
-        else if (.has("genotype/data")) prob.source <- "GT"
-        else stop("None of 'GP', 'DS' or 'GT' is available in the GDS file.")
+        s <- c(GP="annotation/format/GP", DS="annotation/format/DS",
+            GT="genotype/data")
+        s <- s[vapply(s, .has, NA)]
+        if (length(s) <= 0L)
+            stop("None of 'GP', 'DS' or 'GT' is available in the GDS file.")
+        prob.source <- names(s)[1L]
+        for (nm in names(s))
+        {
+            if (nm == "GT" || .has_value(s[[nm]]))
+            {
+                prob.source <- nm
+                break
+            }
+        }
     }
 
     # the FORMAT/genotype field to read
@@ -648,7 +691,7 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
     if (prob.source == "DS" && .has("annotation/format/DS/@data"))
     {
         n <- read.gdsn(index.gdsn(f, "annotation/format/DS/@data"))
-        n <- n[SeqArray::seqGetFilter(f)$variant.sel]
+        n <- n[flt$variant.sel]
         if (any(n > 1L))
         {
             i <- which(n > 1L)
@@ -679,7 +722,6 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
         n <- index.gdsn(f, "genotype/extra.index", silent=TRUE)
         if (!is.null(n) && prod(objdesp.gdsn(n)$dim) > 0)
         {
-            flt <- SeqArray::seqGetFilter(f)
             n <- matrix(read.gdsn(n), nrow=3L)    # sample, variant, # of alleles
             i <- which(flt$sample.sel[n[1L, ]] & flt$variant.sel[n[2L, ]])
             if (length(i))
@@ -700,20 +742,11 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
         # versions of seqBGEN2GDS have an '@data' length that does not match the
         # stored rows, and SeqArray's decoder cannot read them.
         gp_node <- index.gdsn(f, "annotation/format/GP/data")   # nSampAll x totalRows
-        flt <- SeqArray::seqGetFilter(f)
         nSampAll <- length(flt$sample.sel)
-        nRow <- prod(objdesp.gdsn(gp_node)$dim) / nSampAll
         # stored rows per variant: 2 (het, alt-hom; from seqBGEN2GDS) or
         # 3 (ref-hom, het, alt-hom; e.g., from seqVCF2GDS); for haploid samples,
         # NaN is after alt (from seqBGEN2GDS), or after ref and alt
-        rows_v <- read.gdsn(index.gdsn(f, "annotation/format/GP/@data"))
-        if (sum(rows_v) != nRow)
-        {
-            # earlier seqBGEN2GDS also counted the omitted ref-hom probability
-            rows_v <- ifelse(rows_v >= 2L, rows_v - 1L, rows_v)
-            if (sum(rows_v) != nRow)
-                stop("Invalid 'annotation/format/GP/@data'.")
-        }
+        rows_v <- .num_row("annotation/format/GP")
         col_beg <- cumsum(rows_v) - rows_v + 1L
         # whether the probability of ref is not stored; if it is stored, there are
         # 2 rows (ref, alt) when all samples are haploid
@@ -726,6 +759,13 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
         sel <- which(flt$variant.sel)
         if (length(sel) != nVar)
             stop("Internal: variant selection does not match the GP data.")
+        # a variant could have no GP at all as DS
+        if (any(rows_v[sel] < 1L))
+        {
+            warning("No probability in 'annotation/format/GP' for ",
+                sum(rows_v[sel] < 1L), " of ", nVar,
+                " variant(s), written as missing.", call.=FALSE)
+        }
 
         # an example of the variants for the error message
         .eg <- function(i)
