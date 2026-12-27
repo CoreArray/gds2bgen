@@ -662,6 +662,54 @@ test.export.GP_zero <- function()
 }
 
 
+test.export.no_alt <- function()
+{
+    # ALT is "." in the VCF file, i.e., only REF is stored in the GDS file
+    gds <- .vcf_gds(c(
+        "1 1 r1 A G . . . GT:GP 0/1:0,1,0 1/1:0,0,1",
+        "1 2 r2 C . . . . GT:GP 0/0:1 ./.:.",     # one genotype only
+        "1 3 r3 T . . . . GT 0/0 0/0",            # no GP
+        "1 4 r4 TA T . . . GT:GP 1/1:0,0,1 0/0:1,0,0",
+        "1 5 r5 G . . . . GT:GP ./.:0 0/0:1"))
+    checkIdentical(.seqget(gds, "allele"), c("A,G", "C", "T", "TA,T", "G"))
+    alt <- c("A,G", "C,.", "T,.", "TA,T", "G,.")
+    ds <- cbind(c(1, 2), c(0, NA), c(0, 0), c(2, 0), c(NA, 0))
+    check <- function(ds, alt, gds, ...)
+    {
+        b <- .to_bgen(gds, ...)
+        g <- .to_gds(b, float.type="double")
+        checkIdentical(.seqget(g, "allele"), alt)
+        .check_equal(ds, .node(g, "annotation/format/DS/data"), 1e-7, "DS")
+        # export again
+        b2 <- .to_bgen(g, prob.source="DS")
+        checkIdentical(readBin(b2, "raw", 1e5), readBin(b, "raw", 1e5))
+        unlink(c(b, b2, g))
+    }
+    check(ds, alt, gds, prob.source="GT")
+    ds[, 3L] <- NA
+    for (bs in c(1L, 1024L)) check(ds, alt, gds, prob.source="GP", block.size=bs)
+    # with a filter
+    f <- seqOpen(gds)
+    seqSetFilter(f, variant.sel=c(2L, 4L, 5L), sample.sel=2L, verbose=FALSE)
+    check(ds[2L, c(2L, 4L, 5L), drop=FALSE], alt[c(2L, 4L, 5L)], f, prob.source="GP")
+    seqClose(f)
+    unlink(gds)
+
+    # phred-scaled GP
+    gds <- .vcf_gds(c("1 1 r1 A G . . . GT:GP 0/1:99,0,99 1/1:99,99,0",
+        "1 2 r2 C . . . . GT:GP 0/0:0 ./.:."))
+    check(cbind(c(1, 2), c(0, NA)), alt[1:2], gds, prob.source="GP", gp.scale="phred")
+    unlink(gds)
+
+    # multi-allelic sites are not supported
+    gds <- .vcf_gds(c("1 1 r1 A . . . . GT 0/0 0/0", "1 2 r2 A G . . . GT 0/0 0/0",
+        "1 3 r3 A C,T . . . GT 0/1 1/2", "1 4 r4 A C,T,G . . . GT 0/1 1/2"))
+    e <- .error(.to_bgen(gds, prob.source="GT"))
+    checkTrue(grepl("2 variant\\(s\\) have more than two alleles, e.g., variant.id: 3;", e))
+    unlink(gds)
+}
+
+
 test.export.GP_phred <- function()
 {
     x <- cbind(c(0, 20, 40), c(30, 0, 30), c(50, 20, 0), c(0, 0, 0),

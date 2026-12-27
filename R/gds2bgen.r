@@ -574,11 +574,19 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
     rsid <- as.character(SeqArray::seqGetData(f, "annotation/id"))
     rsid[is.na(rsid)] <- ""
     allele <- SeqArray::seqGetData(f, "allele")
-    sp <- strsplit(allele, ",", fixed=TRUE)
-    if (any(lengths(sp) != 2L))
-        stop("Only bi-allelic variants are supported; please split multiallelic sites first.")
-    ref <- vapply(sp, `[`, "", 1L)
-    alt <- vapply(sp, `[`, "", 2L)
+    i <- regexpr(",", allele, fixed=TRUE)
+    # only REF is stored in the GDS file, if ALT is "." in the VCF file
+    no.alt <- i < 0L
+    ref <- ifelse(no.alt, allele, substr(allele, 1L, i - 1L))
+    alt <- ifelse(no.alt, ".", substring(allele, i + 1L))
+    i <- grep(",", alt, fixed=TRUE)
+    if (length(i))
+    {
+        stop("Only bi-allelic variants are supported, but ", length(i),
+            " variant(s) have more than two alleles, e.g., variant.id: ",
+            SeqArray::seqGetData(f, "variant.id")[i[1L]],
+            "; please split the multi-allelic sites first.")
+    }
 
     # sample id written into the bgen file
     if (is.null(sample.id))
@@ -661,7 +669,8 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
                 start=i, count=1L), ".")
         if (gp.scale == "phred")
         {
-            i <- sel[!(rows_v[sel] %in% c(0L, 3L))]
+            # one value per sample is valid only if there is no ALT
+            i <- sel[!(rows_v[sel] %in% c(0L, 3L) | (no.alt & rows_v[sel] == 1L))]
             if (length(i))
             {
                 stop("gp.scale=\"phred\" requires three values per sample in ",
@@ -817,7 +826,14 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
                     L <- rows_v[r]
                     k <- col_beg[r] - col_beg[run[1L]]   # columns before the variant
                     prob <- matrix(NaN, 3L, nSamp)
-                    if (gp.scale == "phred")
+                    if (L == 1L && no.alt[env$off + 1L])
+                    {
+                        # ref-hom is the only genotype
+                        ok <- !is.na(gp[, k+1L])
+                        # zero probability for missing, as three zeros below
+                        if (gp.scale == "linear") ok <- ok & gp[, k+1L] > 0
+                        prob[, ok] <- c(1, 0, 0)
+                    } else if (gp.scale == "phred")
                     {
                         if (L == 3L)
                         {
@@ -837,9 +853,6 @@ seqGDS2BGEN <- function(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
                         prob[1L, ok] <- 1 - het[ok] - altp[ok]
                         prob[2L, ok] <- het[ok]
                         prob[3L, ok] <- altp[ok]
-                    } else if (L == 1L) {
-                        v <- gp[, k+1L]; ok <- !is.na(v)
-                        prob[1L, ok] <- v[ok]
                     }
                     .flush(array(prob, dim=c(3L, nSamp, 1L)), 1L)
                 }

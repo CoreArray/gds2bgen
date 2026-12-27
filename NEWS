@@ -83,6 +83,10 @@ CHANGES IN VERSION 0.9.7 (2026-12)
     o clear error messages with the file name and the variant instead of
       "BGenError", if the file is empty, truncated, corrupted or not a bgen file
 
+    o `seqGDS2BGEN()` supports the variants without an alternate allele (ALT is
+      "." in the VCF file), written with the second allele "."; previously, it
+      failed with an error message about multiallelic sites
+
 
 CHANGES IN VERSION 0.9.6 (2026-10)
 -------------------------

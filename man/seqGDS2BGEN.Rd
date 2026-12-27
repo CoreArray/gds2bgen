@@ -46,7 +46,9 @@ seqGDS2BGEN(gdsfn, out.fn, prob.source=c("auto", "GP", "DS", "GT"),
 
 \details{
     Only bi-allelic, diploid variants are supported, mirroring the bi-allelic
-    limitation of the import path; multiallelic sites should be split first.
+    limitation of the import path; multiallelic sites should be split first. If
+    a variant has no alternate allele (ALT is \code{"."} in the VCF file), it is
+    written as a bi-allelic variant with the second allele \code{"."}.
 
     GP is defined as the phred-scaled genotype posterior probabilities in the
     VCF specification v4.2, and as the probabilities between 0 and 1 since v4.3,
