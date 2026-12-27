@@ -45,6 +45,13 @@ CHANGES IN VERSION 0.9.7 (2026-12)
       without an error. The dosages of samples stored as diploid, including
       males on chromosome X, are not affected
 
+    o `seqBGEN2GDS()` supports multi-allelic variants: one dosage for each
+      alternative allele as `seqVCF2GDS()` does, previously all of the dosages
+      were missing without an error; `geno=TRUE` is supported for multi-allelic
+      variants and haploid samples (e.g., "1/."), previously it failed
+
+    o `seqBGEN2GDS()` gives a warning if there is no dosage because of ploidy > 2
+
     o new argument 'scan.ploidy' in `seqBGEN_Info()`: `scan.ploidy=TRUE` returns
       the number of variants for each range of ploidy, e.g., [1, 2] in the
       non-PAR region of chromosome X; only the first variant is checked by

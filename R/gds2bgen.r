@@ -445,9 +445,15 @@ seqBGEN2GDS <- function(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
         } else {
             progfile <- NULL
         }
-        # call C function
-        .Call(SEQ_BGEN_Import, bgen.fn, gfile$root, ignore.chr.prefix,
-            start, count, progfile, verbose)
+        # call C function, return the number of variants with ploidy > 2
+        nHighPloidy <- .Call(SEQ_BGEN_Import, bgen.fn, gfile$root,
+            ignore.chr.prefix, start, count, progfile, verbose)
+        if (!is.null(progfile))
+        {
+            # a temporary file in the parallel conversion, see below
+            put.attr.gdsn(gfile$root, "num.high.ploidy", nHighPloidy)
+            nHighPloidy <- 0L
+        }
     } else {
         ## merge all temporary files
         varnm <- c("variant.id", "position", "chromosome", "allele",
@@ -470,6 +476,7 @@ seqBGEN2GDS <- function(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
                 "phase/extra.index", "phase/extra" ))
         }
 
+        nHighPloidy <- 0L
         if (verbose) cat("Merging:\n")
 
         # open all temporary files
@@ -482,6 +489,8 @@ seqBGEN2GDS <- function(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
             # merge variables
             for (nm in varnm)
                 append.gdsn(index.gdsn(gfile, nm), index.gdsn(tmpgds, nm))
+            nHighPloidy <- nHighPloidy +
+                get.attr.gdsn(tmpgds$root)[["num.high.ploidy"]]
             # close the file
             closefn.gds(tmpgds)
             if (verbose) .cat(" [", tm(), " done]")
@@ -513,6 +522,12 @@ seqBGEN2GDS <- function(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
         cleanup.gds(out.fn, verbose=verbose)
     }
     if (verbose) .cat("##> ", tm())
+
+    if (dosage && nHighPloidy > 0L)
+    {
+        warning("No dosage for the samples with ploidy > 2 in ", nHighPloidy,
+            " variant(s), written as missing.", call.=FALSE)
+    }
 
     # output
     invisible(normalizePath(out.fn))

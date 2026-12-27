@@ -35,9 +35,9 @@ seqBGEN2GDS(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
         real numbers, an error if not supported by the installed gdsfmt);
         "sp.real32": single-precision sparse matrix;
         "sp.real64": double-precision sparse matrix}
-    \item{geno}{if TRUE, store integer genotypes}
+    \item{geno}{if TRUE, store integer genotypes, i.e., the most likely genotypes}
     \item{dosage}{if TRUE, store floating-point dosages in "annotation/format/DS",
-        i.e., alternative allele dosages}
+        i.e., alternative allele dosages, one for each alternative allele}
     \item{prob}{if TRUE, store floating-point probabilities in "annotation/format/GP",
         i.e., prob of heterozygous geno, prob of homozygous alternative allele}
     \item{ignore.chr.prefix}{a vector of character, indicating the prefix of
@@ -80,10 +80,21 @@ seqBGEN2GDS(bgen.fn, out.fn, storage.option="LZMA_RA", float.type=
     to 2. Males on chromosome X can be stored as haploid or diploid, depending on
     the software creating the bgen file, so their dosages have different scales.
 
-    Dosages are available for bi-allelic variants, and haploid or diploid samples
-    only, and they are missing otherwise. Integer genotypes are available for
-    bi-allelic variants and diploid samples only, and it is an error otherwise
-    when \code{geno=TRUE}.
+    Multi-allelic variants are stored in the same way as
+    \code{\link[SeqArray]{seqVCF2GDS}}: there is one dosage for each alternative
+    allele, so \code{seqGetData(, "annotation/format/DS")} returns a list of
+    \code{length} and \code{data} instead of a matrix if any of the selected
+    variants is multi-allelic. The dosage is zero if a variant has no alternative
+    allele.
+
+    When \code{geno=TRUE}, the integer genotype of a haploid sample consists of
+    the most likely allele and a missing allele, e.g., "1/.", as
+    \code{\link[SeqArray]{seqVCF2GDS}} does; its dosage is available from
+    \code{seqGetData(, "$dosage_alt2")}.
+
+    Dosages and integer genotypes are available for haploid and diploid samples
+    only. If the ploidy is greater than 2, the dosage is missing with a warning,
+    and it is an error when \code{geno=TRUE}.
 }
 
 \value{

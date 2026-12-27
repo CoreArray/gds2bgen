@@ -50,9 +50,12 @@ static const char *bgen_version = "bgen_lib_v1.2.0";
 // data structure (which here is a vector of vectors of doubles).
 struct ProbSetter {
 	typedef std::vector< std::vector< double > > Data ;
-	ProbSetter( Data* result ):
+	ProbSetter( Data* result, std::vector< C_UInt8 >* ploidy ):
 		phased( false ),
+		num_allele( 0 ),
+		max_ploidy( 0 ),
 		m_result( result ),
+		m_ploidy( ploidy ),
 		m_sample_i(0)
 	{}
 		
@@ -60,6 +63,8 @@ struct ProbSetter {
 	void initialise( std::size_t number_of_samples, std::size_t number_of_alleles ) {
 		m_result->clear() ;
 		m_result->resize( number_of_samples ) ;
+		m_ploidy->assign( number_of_samples, 0 ) ;
+		num_allele = number_of_alleles ;
 	}
 	
 	// If present with this signature, called once after initialise()
@@ -88,6 +93,8 @@ struct ProbSetter {
 		assert( value_type == genfile::eProbability ) ;
 		// the phased status is the same for all samples of a variant
 		phased = ( order_type == genfile::ePerPhasedHaplotypePerAllele ) ;
+		m_ploidy->at( m_sample_i ) = ploidy ;  // between 0 and 63
+		if( ploidy > max_ploidy ) max_ploidy = ploidy ;
 		m_result->at( m_sample_i ).resize( number_of_entries ) ;
 		m_entry_i = 0 ;
 	}
@@ -110,9 +117,14 @@ struct ProbSetter {
 
 	// Whether the probabilities are stored per haplotype and allele
 	bool phased ;
+	// The number of alleles in the genotype data block
+	std::size_t num_allele ;
+	// The maximum ploidy among all samples
+	std::size_t max_ploidy ;
 
 private:
 	Data* m_result ;
+	std::vector< C_UInt8 >* m_ploidy ;
 	std::size_t m_sample_i ;
 	std::size_t m_entry_i ;
 } ;
@@ -464,12 +476,16 @@ static void set_missing_layout1(vector<vector<double>> &probs)
 }
 
 
+/// Missing allele in the integer genotypes
+static const C_UInt16 MISSING_ALLELE = 0xFFFF;
+
+
 /// Convert the haplotype probabilities of phased diploid samples to genotype
 /// probabilities, in the order of bgen: 00, 01, 11, 02, 12, 22, ...
 /// 'haps' returns the most likely allele of each haplotype (2 x # of samples).
 /// The other samples (not diploid) are not changed
 static void hap_to_geno_prob(vector<vector<double>> &probs, const size_t n_allele,
-	vector<C_UInt8> &haps)
+	vector<C_UInt16> &haps)
 {
 	vector<double> h;
 	for (size_t i=0; i < probs.size(); i++)
@@ -484,7 +500,7 @@ static void hap_to_geno_prob(vector<vector<double>> &probs, const size_t n_allel
 		{
 			// missing
 			p.resize(n_allele*(n_allele+1)/2, -1);
-			haps[2*i] = haps[2*i+1] = 0xFF;
+			haps[2*i] = haps[2*i+1] = MISSING_ALLELE;
 		} else {
 			for (size_t k=0; k < n_allele; k++)
 			{
@@ -496,6 +512,54 @@ static void hap_to_geno_prob(vector<vector<double>> &probs, const size_t n_allel
 			haps[2*i+1] = std::max_element(h2, h2 + n_allele) - h2;
 		}
 	}
+}
+
+
+/// Get the most likely genotype 'g' from the genotype probabilities of a diploid
+/// sample (in the order of bgen: 00, 01, 11, 02, 12, 22, ...), or the most likely
+/// allele of a haploid sample (the second allele is missing as SeqArray does)
+static void get_genotype(const vector<double> &p, int ploidy, C_UInt16 g[2])
+{
+	g[0] = g[1] = MISSING_ALLELE;
+	if (ploidy < 1 || ploidy > 2 || p.empty() || p[0] == -1) return;
+	if (ploidy == 2 && p.size() == 3)
+	{
+		// bi-allelic
+		if (p[0] >= p[1])
+		{
+			g[0] = g[1] = (p[0] >= p[2]) ? 0 : 1;
+		} else {
+			g[0] = (p[1] > p[2]) ? 0 : 1;
+			g[1] = 1;
+		}
+		return;
+	}
+	size_t i = std::max_element(p.begin(), p.end()) - p.begin();
+	if (ploidy == 2)
+	{
+		// i = k*(k+1)/2 + j, where j <= k
+		size_t k = 0;
+		for (; i > k; k++) i -= k + 1;
+		g[0] = i; g[1] = k;
+	} else
+		g[0] = i;
+}
+
+
+/// Get the dosage of the alternative allele 'a' (1, 2, ...) from the genotype
+/// probabilities of a diploid sample, or the allele probabilities of a haploid
+/// sample; NaN if missing or ploidy > 2
+static double get_dosage(const vector<double> &p, int ploidy, size_t n_allele,
+	size_t a)
+{
+	if (ploidy < 1 || ploidy > 2 || p.empty() || p[0] == -1) return R_NaN;
+	if (a >= n_allele) return 0;  // no alternative allele
+	if (ploidy == 1) return p[a];  // ranging from 0 to 1
+	const size_t i = a*(a+1)/2;   // the index of the genotype 0/a
+	double d = 2*p[i+a];
+	for (size_t j=0; j < a; j++) d += p[i+j];
+	for (size_t k=a+1; k < n_allele; k++) d += p[k*(k+1)/2 + a];
+	return d;
 }
 
 
@@ -798,7 +862,7 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Info(SEXP bgen_fn)
 
 
 
-/// Import a bgen file
+/// Import a bgen file, return the number of variants with ploidy > 2
 COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrPrefix,
 	SEXP Start, SEXP Count, SEXP progfile, SEXP Verbose)
 {
@@ -880,8 +944,10 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 		double F64;
 		vector<double> F64s(nSamp);
 		vector<C_UInt8> I8s(nSamp*2);
-		vector<C_UInt8> Haps(nSamp*2);    // phased genotypes
+		vector<C_UInt16> Geno(nSamp*2);    // integer genotypes
 		vector<C_UInt8> Phases(nSamp);
+		vector<C_UInt8> Ploidy(nSamp);
+		int n_high_ploidy = 0;    // the number of variants with ploidy > 2
 		// progress information
 		CProgress prog((verbose || !Rf_isNull(progfile)) ? count : -1, progfile);
 
@@ -893,6 +959,7 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 					&snpid, &rsid, &chr, &position,
 					[&alleles](size_t n) { alleles.resize(n); },
 					[&alleles](size_t i, string const& allele) { alleles.at(i) = allele; });
+				if (alleles.empty()) throw bgen::BGenError();
 			});
 			// variant.id
 			I32 = idx;
@@ -923,74 +990,67 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 			GDS_Array_AppendData(varFilter, 1, &I32, svInt32);
 
 			// read probs
-			ProbSetter setter(&probs);
+			ProbSetter setter(&probs, &Ploidy);
+			const size_t n_allele = alleles.size();
 			read_bgen(m_stream, filename, idx, [&]() {
 				bgen::read_and_parse_genotype_data_block<ProbSetter>(m_stream,
 					m_context, setter, &m_buffer1, &m_buffer2);
+				if (!m_stream) return;  // truncated
+				if (setter.num_allele != n_allele) throw bgen::BGenError();
 			});
+			if (setter.max_ploidy > 2) n_high_ploidy ++;
 			// missing genotypes in layout v1.1
 			if (layout1) set_missing_layout1(probs);
 			// phased haplotypes ==> genotype probabilities
 			const bool phased = setter.phased;
 			if (phased)
-				hap_to_geno_prob(probs, alleles.size(), Haps);
-			const bool biallelic = (alleles.size() == 2);
+				hap_to_geno_prob(probs, n_allele, Geno);
 
 			// integer genotypes
 			if (varGeno)
 			{
-				// write integer genotypes
-				C_UInt8 *g = &I8s[0];
-				for (size_t i=0; i < nSamp; i++, g+=2)
+				if (setter.max_ploidy > 2)
 				{
-					vector<double> &p = probs[i];
-					if (biallelic && p.size() == 3)
-					{
-						if (phased)
-						{
-							g[0] = Haps[2*i]; g[1] = Haps[2*i+1];
-						} else if (p[0]!=-1 && p[1]!=-1 && p[2]!=-1)
-						{
-							if (p[0] >= p[1])
-							{
-								g[0] = g[1] = (p[0] >= p[2]) ? 0 : 1;
-							} else {
-								if (p[1] > p[2])
-									{ g[0] = 0; g[1] = 1; }
-								else
-									g[0] = g[1] = 1;
-							}
-						} else
-							g[0] = g[1] = 0xFF;
-					} else
-						throw "Only support bi-allelic sites for integer genotypes.";
+					throw ErrCoreArray(
+						"Integer genotypes (geno=TRUE) are not available for ploidy > 2: "
+						"the ploidy is %d at variant %lld in the bgen file '%s'.",
+						(int)setter.max_ploidy, (long long)idx, filename);
 				}
-				GDS_Array_AppendData(varGeno, nSamp*2, &I8s[0], svUInt8);
+				for (size_t i=0; i < nSamp; i++)
+				{
+					// phased genotypes of diploid samples are from hap_to_geno_prob()
+					if (!phased || Ploidy[i] != 2)
+						get_genotype(probs[i], Ploidy[i], &Geno[2*i]);
+					// no phase for haploid as SeqArray does
+					Phases[i] = (phased && Ploidy[i] == 2) ? 1 : 0;
+				}
+				// write integer genotypes, 2 bits for each row, and the largest
+				// number is reserved for missing
+				I32 = 0;
+				do {
+					for (size_t i=0; i < I8s.size(); i++)
+						I8s[i] = (Geno[i] >> (2*I32)) & 0x03;
+					GDS_Array_AppendData(varGeno, I8s.size(), &I8s[0], svUInt8);
+					I32 ++;
+				} while ((n_allele + 1) > (size_t(1) << (2*I32)));
 				// write data size
-				I32 = 1;
 				GDS_Array_AppendData(varGenoLen, 1, &I32, svInt32);
 				// write phase
-				std::fill(Phases.begin(), Phases.end(), phased ? 1 : 0);
 				GDS_Array_AppendData(varPhase, nSamp, &Phases[0], svUInt8);
 			}
 
 			// dosages
 			if (varDS)
 			{
-				// write dosages
-				for (size_t i=0; i < nSamp; i++)
+				// write dosages, one for each alternative allele
+				I32 = (n_allele > 2) ? (n_allele - 1) : 1;
+				for (int a=1; a <= I32; a++)
 				{
-					vector<double> &p = probs[i];
-					if (biallelic && p.size()==3 && p[0]!=-1 && p[1]!=-1 && p[2]!=-1)
-						F64s[i] = 2*p[2] + p[1];
-					else if (biallelic && p.size()==2 && p[0]!=-1 && p[1]!=-1)
-						F64s[i] = p[1];  // haploid, ranging from 0 to 1
-					else
-						F64s[i] = R_NaN;
+					for (size_t i=0; i < nSamp; i++)
+						F64s[i] = get_dosage(probs[i], Ploidy[i], n_allele, a);
+					GDS_Array_AppendData(varDS, nSamp, &F64s[0], svFloat64);
 				}
-				GDS_Array_AppendData(varDS, nSamp, &F64s[0], svFloat64);
 				// write data size
-				I32 = 1;
 				GDS_Array_AppendData(varDSLen, 1, &I32, svInt32);
 			}
 
@@ -1021,6 +1081,8 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 
 			prog.Forward(1);
 		}
+
+		rv_ans = ScalarInteger(n_high_ploidy);
 
 	COREARRAY_CATCH
 }

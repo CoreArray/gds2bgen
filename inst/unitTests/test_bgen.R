@@ -52,6 +52,31 @@ library(gds2bgen)
     writeBin(r, fn)
 }
 
+# write a bgen file with any number of alleles and ploidy (layout v1.2, 8 bits, no
+# compression), without the bgen library; 'vars' is a list of variants, each is a
+# list of 'alleles', 'ploidy' (one for each sample), 'phased', 'prob' (a list of
+# all stored integers for each sample) and the indices of missing samples 'miss'
+.write_bgen_any <- function(fn, vars)
+{
+    u <- function(x, n) as.raw(x %/% 256^(seq_len(n) - 1L) %% 256)
+    s <- function(x, n) c(u(nchar(x), n), charToRaw(x))
+    ns <- length(vars[[1L]]$ploidy)
+    r <- c(u(20, 4L), u(20, 4L), u(length(vars), 4L), u(ns, 4L),
+        charToRaw("bgen"), u(8, 4L))
+    for (i in seq_along(vars))
+    {
+        v <- vars[[i]]
+        z <- as.integer(v$ploidy)
+        b <- c(u(ns, 4L), u(length(v$alleles), 2L), u(min(z), 1L), u(max(z), 1L),
+            as.raw(z + 128L*(seq_len(ns) %in% v$miss)), as.raw(v$phased),
+            as.raw(8L), as.raw(unlist(v$prob)))
+        r <- c(r, s("", 2L), s(paste0("rs", i), 2L), s("1", 2L), u(i, 4L),
+            u(length(v$alleles), 2L), unlist(lapply(v$alleles, s, n=4L)),
+            u(length(b), 4L), b)
+    }
+    writeBin(r, fn)
+}
+
 # read a SeqArray variable with a variant filter
 .seqget <- function(gds.fn, nm, variant.sel=NULL)
 {
@@ -465,7 +490,114 @@ test.import.haploid <- function()
         c(0, 1, 0.8, NA, 1, 1))
     fn <- .to_gds(bgen.fn, float.type="double")
     .check_equal(ds, .node(fn, "annotation/format/DS/data"), 1e-12, "DS")
+    unlink(fn)
+
+    # integer genotypes: the second allele is missing, and no phase for haploid
+    fn <- .to_gds(bgen.fn, geno=TRUE)
+    g1 <- c(0L, 1L, 1L, NA)
+    checkEquals(.seqget(fn, "genotype"), array(c(rbind(g1, NA), 0L, 1L, 1L, 1L,
+        # phased: the probabilities of REF on two haplotypes are (0, 1), (0, 0)
+        rbind(g1, NA), 1L, 0L, 1L, 1L,
+        rbind(c(g1, 1L, 1L), NA)), dim=c(2L, 6L, 3L)), check.attributes=FALSE)
+    checkEquals(as.vector(.node(fn, "phase/data")), c(rep(0, 10), 1, 1, rep(0, 6)))
+    checkEquals(.seqget(fn, "$dosage_alt2"), cbind(c(g1, 1L, 2L), c(g1, 1L, 2L),
+        c(g1, 1L, 1L)), check.attributes=FALSE)
     unlink(c(bgen.fn, fn))
+}
+
+
+test.import.multi_allelic <- function()
+{
+    # diploid (in the order of 00, 01, 11, 02, 12, 22), the last one is omitted
+    v1 <- list(alleles=c("A", "C", "T"), ploidy=rep(2L, 5L), phased=FALSE, miss=5L,
+        prob=list(c(0, 0, 0, 0, 255), c(0, 0, 0, 0, 0), c(51, 102, 0, 51, 51),
+            c(0, 0, 0, 255, 0), rep(0, 5L)))
+    d1 <- cbind(c(1, 0, 0.6, 0, NA), c(1, 2, 0.4, 1, NA))
+    g1 <- c(1, 2, 2, 2, 0, 1, 0, 2, NA, NA)
+    # haploid and diploid
+    v2 <- list(alleles=c("A", "C", "T"), ploidy=c(1L, 1L, 1L, 2L, 2L), phased=FALSE,
+        miss=3L, prob=list(c(0, 0), c(51, 153), c(0, 0), c(255, 0, 0, 0, 0),
+            c(0, 0, 255, 0, 0)))
+    d2 <- cbind(c(0, 0.6, NA, 0, 2), c(1, 0.2, NA, 0, 0))
+    g2 <- c(2, NA, 1, NA, NA, NA, 0, 0, 1, 1)
+    # phased, the last allele of each haplotype is omitted
+    v3 <- list(alleles=c("A", "C", "T"), ploidy=c(2L, 2L, 2L, 2L, 1L), phased=TRUE,
+        miss=4L, prob=list(c(0, 0, 0, 255), c(0, 255, 255, 0), c(51, 153, 204, 51),
+            rep(0, 4L), c(0, 255)))
+    d3 <- cbind(c(1, 1, 0.8, NA, 1), c(1, 0, 0.2, NA, 0))
+    g3 <- c(2, 1, 1, 0, 1, 0, NA, NA, 1, NA)
+    # five alleles, requiring 4 bits for each integer genotype; 14 of 15 values
+    p <- function(i) { x <- integer(14L); x[i] <- 255L; x }
+    v4 <- list(alleles=c("A", "C", "G", "T", "AT"), ploidy=rep(2L, 5L),
+        phased=FALSE, miss=2L, prob=list(p(14L), p(0L), p(0L), p(11L), p(8L)))
+    d4 <- rbind(c(0, 0, 1, 1), NA, c(0, 0, 0, 2), c(0, 0, 0, 1), c(1, 0, 1, 0))
+    g4 <- c(3, 4, NA, NA, 4, 4, 0, 4, 1, 3)
+    # bi-allelic, and no alternative allele
+    v5 <- list(alleles=c("A", "G"), ploidy=rep(2L, 5L), phased=FALSE, miss=1L,
+        prob=list(c(0, 0), c(255, 0), c(0, 255), c(0, 0), c(51, 153)))
+    d5 <- c(NA, 0, 1, 2, 1)
+    g5 <- c(NA, NA, 0, 0, 0, 1, 1, 1, 0, 1)
+    v6 <- list(alleles="A", ploidy=rep(2L, 5L), phased=FALSE, miss=1L, prob=NULL)
+    d6 <- c(NA, 0, 0, 0, 0)
+    g6 <- c(NA, NA, rep(0, 8L))
+
+    bgen.fn <- tempfile(fileext=".bgen")
+    .write_bgen_any(bgen.fn, list(v1, v2, v3, v4, v5, v6))
+    fn <- .to_gds(bgen.fn, float.type="double", geno=TRUE, prob=TRUE)
+    # the same layout as the GDS file from VCF: one dosage for each ALT
+    x <- .seqget(fn, "annotation/format/DS")
+    checkEquals(x$length, c(2L, 2L, 2L, 4L, 1L, 1L))
+    .check_equal(cbind(d1, d2, d3, d4, d5, d6), x$data, 1e-12, "DS")
+    checkEquals(as.vector(.node(fn, "genotype/@data")), c(1, 1, 1, 2, 1, 1))
+    g <- .seqget(fn, "genotype")
+    checkEquals(as.vector(g), c(g1, g2, g3, g4, g5, g6), "genotype")
+    checkEquals(as.vector(.node(fn, "phase/data")),
+        c(rep(0, 10L), 1, 1, 1, 1, 0, rep(0, 15L)), "phase")
+    checkEquals(.seqget(fn, "$num_allele"), c(3L, 3L, 3L, 5L, 2L, 1L))
+
+    # export to VCF and import again
+    vcf.fn <- tempfile(fileext=".vcf")
+    seqGDS2VCF(fn, vcf.fn, fmt.var=character(), verbose=FALSE)
+    fn2 <- tempfile(fileext=".gds")
+    seqVCF2GDS(vcf.fn, fn2, verbose=FALSE)
+    checkIdentical(.seqget(fn2, "allele"), .seqget(fn, "allele"), "allele")
+    checkEquals(.seqget(fn2, "genotype"), g, "genotype", check.attributes=FALSE)
+    checkEquals(.node(fn2, "phase/data"), .node(fn, "phase/data"), "phase")
+
+    # in parallel
+    fn3 <- .to_gds(bgen.fn, float.type="double", geno=TRUE, prob=TRUE, parallel=2L)
+    for (nm in c("genotype/data", "genotype/@data", "phase/data"))
+        checkIdentical(.node(fn3, nm), .node(fn, nm), nm)
+    checkIdentical(.seqget(fn3, "annotation/format/DS"), x)
+    unlink(c(bgen.fn, vcf.fn, fn, fn2, fn3))
+}
+
+
+test.import.high_ploidy <- function()
+{
+    # triploid: no dosage with a warning, and no integer genotype
+    v1 <- list(alleles=c("A", "G"), ploidy=c(2L, 2L), phased=FALSE,
+        prob=list(c(255, 0), c(0, 255)))
+    v2 <- list(alleles=c("A", "G"), ploidy=c(3L, 2L), phased=FALSE,
+        prob=list(c(255, 0, 0), c(0, 255)))
+    bgen.fn <- tempfile(fileext=".bgen")
+    .write_bgen_any(bgen.fn, list(v1, v2, v1, v2))
+    for (p in c(1L, 2L))
+    {
+        w <- NULL
+        fn <- withCallingHandlers(.to_gds(bgen.fn, float.type="double", parallel=p),
+            warning=function(x) {
+                w <<- c(w, conditionMessage(x)); invokeRestart("muffleWarning")
+            })
+        checkIdentical(length(w), 1L)
+        checkTrue(grepl("ploidy > 2 in 2 variant(s)", w, fixed=TRUE), w)
+        .check_equal(cbind(c(0, 1), c(NA, 1), c(0, 1), c(NA, 1)),
+            .node(fn, "annotation/format/DS/data"), 1e-12, "DS")
+        unlink(fn)
+    }
+    e <- .error(.to_gds(bgen.fn, geno=TRUE))
+    checkTrue(grepl("the ploidy is 3 at variant 2 in the bgen file", e), e)
+    unlink(bgen.fn)
 }
 
 
