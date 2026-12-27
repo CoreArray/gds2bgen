@@ -307,6 +307,94 @@ void CProgress::ShowProgress()
 
 
 
+/// The position in a bgen file for the error message, 'idx' is the index of the
+/// variant starting from 1, or 0 for the header and sample identifiers
+static string bgen_pos_text(size_t idx)
+{
+	if (idx <= 0) return "before the first variant";
+	char buf[64];
+	snprintf(buf, sizeof(buf), "at variant %lld", (long long)idx);
+	return buf;
+}
+
+
+/// Throw an error since the file ends unexpectedly
+static void throw_truncated(const char *filename, size_t idx)
+{
+	throw ErrCoreArray(
+		"The bgen file '%s' is truncated or corrupted: unexpected end of file %s.",
+		filename, bgen_pos_text(idx).c_str());
+}
+
+
+/// Call 'func' to read data from the bgen file, and give a clear error message
+/// if it fails: the bgen library only throws "BGenError" without any detail, and
+/// it does not check whether a genotype data block is fully read
+template<typename FUNC>
+static void read_bgen(istream &stream, const char *filename, size_t idx, FUNC func)
+{
+	bool ok = true;
+	try {
+		func();
+	}
+	catch (bgen::BGenError &) { ok = false; }
+	catch (std::runtime_error &) { ok = false; }  // see genfile/assert.hpp
+	catch (std::logic_error &) { ok = false; }    // e.g., an invalid length
+	if (!stream) throw_truncated(filename, idx);
+	if (!ok)
+	{
+		throw ErrCoreArray("Invalid or corrupted data %s in the bgen file '%s'.",
+			bgen_pos_text(idx).c_str(), filename);
+	}
+}
+
+
+/// Open a bgen file, and read the offset of the first variant and the header
+static void open_bgen(ifstream &stream, const char *filename, uint32_t &offset,
+	bgen::Context &context)
+{
+	stream.open(filename, ifstream::binary);
+	if (!stream)
+		throw ErrCoreArray("Can't open the file '%s'.", filename);
+
+	// check the first bytes before calling the bgen library, since it allocates
+	// memory according to the header size which could be any number if it is not
+	// a bgen file: offset (4 bytes), header size (4), # of variants (4),
+	// # of samples (4), magic number (4)
+	genfile::byte_t head[20];
+	stream.read((char*)head, sizeof(head));
+	const size_t n = stream.gcount();
+	if (n <= 0)
+		throw ErrCoreArray("The file '%s' is empty.", filename);
+	// four zero bytes are also allowed according to the bgen specification
+	const bool has_magic = (n == sizeof(head)) && !memcmp(head+16, "bgen", 4);
+	if (!has_magic && (n < sizeof(head) || memcmp(head+16, "\0\0\0\0", 4)))
+		throw ErrCoreArray("The file '%s' is not a bgen file.", filename);
+	uint32_t header_size;
+	bgen::read_little_endian_integer(head, head + 4, &offset);
+	bgen::read_little_endian_integer(head + 4, head + 8, &header_size);
+	stream.seekg(0, ios::end);
+	const bool truncated = (C_Int64)header_size + 4 > (C_Int64)stream.tellg();
+	if (header_size < 20 || header_size > offset || (truncated && !has_magic))
+	{
+		throw ErrCoreArray("The file '%s' is not a bgen file, or its header is corrupted.",
+			filename);
+	}
+	if (truncated) throw_truncated(filename, 0);
+
+	// read the header
+	stream.seekg(4);
+	read_bgen(stream, filename, 0,
+		[&]() { bgen::read_header_block(stream, &context); });
+	const uint32_t layout = context.flags & bgen::e_Layout;
+	if (layout > bgen::e_Layout2)
+	{
+		throw ErrCoreArray("Unsupported layout version (%d) in the bgen file '%s'.",
+			int(layout >> 2), filename);
+	}
+}
+
+
 extern "C"
 {
 
@@ -354,17 +442,12 @@ static void skip_genotype_data_block(istream &stream, const bgen::Context &conte
 	} else {
 		size = 6 * context.number_of_samples;
 	}
-	stream.seekg(size, ios::cur);
-}
-
-
-/// Throw an error since the file ends before the variant is completely read.
-/// The bgen library does not check whether a genotype data block is fully read
-static void throw_truncated(size_t idx)
-{
-	throw ErrCoreArray(
-		"The bgen file is truncated: unexpected end of file at variant %lld.",
-		(long long)idx);
+	// read the last byte, since seeking beyond the end of file is not an error
+	if (size > 0)
+	{
+		stream.seekg(size - 1, ios::cur);
+		stream.get();
+	}
 }
 
 
@@ -421,8 +504,9 @@ static void hap_to_geno_prob(vector<vector<double>> &probs, const size_t n_allel
 class COREARRAY_DLL_LOCAL CPloidyReader
 {
 public:
-	CPloidyReader(istream &stream, const bgen::Context &context):
-		m_stream(stream), m_context(context), m_zstd(NULL), m_buffer(4096)
+	CPloidyReader(istream &stream, const char *filename, const bgen::Context &context):
+		m_stream(stream), m_filename(filename), m_context(context), m_zstd(NULL),
+		m_buffer(4096)
 	{
 		m_compression = context.flags & bgen::e_CompressedSNPBlocks;
 		// file size
@@ -459,7 +543,7 @@ public:
 		bgen::read_little_endian_integer(m_stream, &size);
 		const C_Int64 pos = m_stream.tellg();
 		if (!m_stream || pos + (C_Int64)size > m_file_size)
-			throw_truncated(idx);
+			throw_truncated(m_filename, idx);
 
 		// # of samples (4 bytes), # of alleles (2), min ploidy (1), max ploidy (1)
 		genfile::byte_t head[8];
@@ -483,8 +567,8 @@ public:
 			bgen::read_little_endian_integer(head, head + 4, &n_samp);
 		if (n_head != sizeof(head) || n_samp != m_context.number_of_samples)
 		{
-			throw ErrCoreArray("Invalid genotype data block at variant %lld.",
-				(long long)idx);
+			throw ErrCoreArray("Invalid genotype data block at variant %lld in the bgen file '%s'.",
+				(long long)idx, m_filename);
 		}
 		min_ploidy = head[6]; max_ploidy = head[7];
 		m_stream.seekg(pos + (C_Int64)size);
@@ -492,6 +576,7 @@ public:
 
 private:
 	istream &m_stream;
+	const char *m_filename;
 	const bgen::Context &m_context;
 	uint32_t m_compression;
 	C_Int64 m_file_size;
@@ -550,13 +635,10 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Ploidy(SEXP bgen_fn, SEXP Verbose)
 	COREARRAY_TRY
 
 		// open the bgen file
-		ifstream m_stream(filename, ifstream::binary);
-		if (!m_stream)
-			throw ErrCoreArray("Can't open the file '%s'.", filename);
+		ifstream m_stream;
 		uint32_t m_offset; // offset byte from top of bgen file
-		bgen::read_offset(m_stream, &m_offset);
 		bgen::Context m_context;
-		bgen::read_header_block(m_stream, &m_context);
+		open_bgen(m_stream, filename, m_offset, m_context);
 		const size_t nVariant = m_context.number_of_variants;
 
 		// (min, max) => the number of variants
@@ -565,25 +647,19 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Ploidy(SEXP bgen_fn, SEXP Verbose)
 		{
 			// jump to the first variant data block
 			m_stream.seekg(m_offset + 4);
-			CPloidyReader reader(m_stream, m_context);
+			CPloidyReader reader(m_stream, filename, m_context);
 			CProgress prog(verbose ? (C_Int64)nVariant : -1, R_NilValue);
 			string chr, snpid, rsid;
 			uint32_t position;
 			for (size_t idx=1; idx <= nVariant; idx++)
 			{
 				pair<int, int> p;
-				try {
-					if (!bgen::read_snp_identifying_data(m_stream, m_context,
+				read_bgen(m_stream, filename, idx, [&]() {
+					bgen::read_snp_identifying_data(m_stream, m_context,
 						&snpid, &rsid, &chr, &position,
-						[](size_t n) { }, [](size_t i, string const& allele) { }))
-					{
-						throw_truncated(idx);
-					}
+						[](size_t n) { }, [](size_t i, string const& allele) { });
 					reader.Read(idx, p.first, p.second);
-				} catch (bgen::BGenError &) {
-					if (!m_stream) throw_truncated(idx);
-					throw;
-				}
+				});
 				num[p] ++;
 				prog.Forward(1);
 			}
@@ -621,16 +697,11 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Info(SEXP bgen_fn)
 	COREARRAY_TRY
 
 		// open the bgen file
-		ifstream m_stream(filename, ifstream::binary);
-		if (!m_stream)
-			throw ErrCoreArray("Can't open the file '%s'.", filename);
-
-		// read the offset, header, and sample IDs if present.
+		ifstream m_stream;
 		uint32_t m_offset; // offset byte from top of bgen file
-		bgen::read_offset(m_stream, &m_offset);
 		// bgen::Context object holds information from the header block
 		bgen::Context m_context;
-		bgen::read_header_block(m_stream, &m_context);
+		open_bgen(m_stream, filename, m_offset, m_context);
 
 		// output
 		uint32_t v;
@@ -666,8 +737,10 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Info(SEXP bgen_fn)
 			if (m_context.flags & bgen::e_SampleIdentifiers)
 			{
 				vector<string> id_lst;
-				bgen::read_sample_identifier_block(m_stream, m_context,
-					[&](string id) { id_lst.push_back(id); });
+				read_bgen(m_stream, filename, 0, [&]() {
+					bgen::read_sample_identifier_block(m_stream, m_context,
+						[&](string id) { id_lst.push_back(id); });
+				});
 				SEXP ss = NEW_CHARACTER(id_lst.size());
 				SET_ELEMENT(rv_ans, nlist-1, ss);
 				for (size_t i=0; i < id_lst.size(); i++)
@@ -686,26 +759,23 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Info(SEXP bgen_fn)
 				// variant info (unused)
 				string chr, snpid, rsid, s;
 				uint32_t position;
-				bgen::read_snp_identifying_data(m_stream, m_context,
-					&snpid, &rsid, &chr, &position,
-					[](size_t n) { }, [](size_t i, string const& allele) { }
-				);
-
-				genfile::byte_t *buf_ptr, *buf_end;
-				bgen::read_genotype_data_block(m_stream, m_context, &m_buffer1);
-				if (!m_stream) throw_truncated(1);
-				if ((m_context.flags & bgen::e_CompressedSNPBlocks) !=
-					bgen::e_NoCompression)
-				{
-					bgen::uncompress_probability_data(m_context, m_buffer1, &m_buffer2);
-					buf_ptr = &m_buffer2[0];
-					buf_end = &m_buffer2[0] + m_buffer2.size();
-				} else {
-					buf_ptr = &m_buffer1[0];
-					buf_end = &m_buffer1[0] + m_buffer1.size();
-				}
-
-				bgen::v12::GenotypeDataBlock bk(m_context, buf_ptr, buf_end);
+				bgen::v12::GenotypeDataBlock bk;
+				read_bgen(m_stream, filename, 1, [&]() {
+					bgen::read_snp_identifying_data(m_stream, m_context,
+						&snpid, &rsid, &chr, &position,
+						[](size_t n) { }, [](size_t i, string const& allele) { }
+					);
+					bgen::read_genotype_data_block(m_stream, m_context, &m_buffer1);
+					if (!m_stream) return;  // truncated
+					vector<genfile::byte_t> *buf = &m_buffer1;
+					if ((m_context.flags & bgen::e_CompressedSNPBlocks) !=
+						bgen::e_NoCompression)
+					{
+						bgen::uncompress_probability_data(m_context, m_buffer1, &m_buffer2);
+						buf = &m_buffer2;
+					}
+					bk.initialise(m_context, &(*buf)[0], &(*buf)[0] + buf->size());
+				});
 				// unphased
 				SET_ELEMENT(rv_ans, 4, ScalarLogical(!bk.phased));
 				// bits
@@ -743,16 +813,11 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 	COREARRAY_TRY
 
 		// open the bgen file
-		ifstream m_stream(filename, ifstream::binary);
-		if (!m_stream)
-			throw ErrCoreArray("Can't open the file '%s'.", filename);
-
-		// read the offset, header, and sample IDs if present.
+		ifstream m_stream;
 		uint32_t m_offset; // offset byte from top of bgen file
-		bgen::read_offset(m_stream, &m_offset);
 		// bgen::Context object holds information from the header block
 		bgen::Context m_context;
-		bgen::read_header_block(m_stream, &m_context);
+		open_bgen(m_stream, filename, m_offset, m_context);
 		// jump to the first variant data block
 		m_stream.seekg(m_offset + 4);
 
@@ -794,14 +859,13 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 		// skip
 		for (int idx=1; idx < start; idx++)
 		{
-			if (!bgen::read_snp_identifying_data(m_stream, m_context,
-				&snpid, &rsid, &chr, &position,
-				[&alleles](size_t n) { alleles.resize(n); },
-				[&alleles](size_t i, string const& allele) { alleles.at(i) = allele; }))
-			{
-				throw_truncated(idx);
-			}
-			skip_genotype_data_block(m_stream, m_context);
+			read_bgen(m_stream, filename, idx, [&]() {
+				bgen::read_snp_identifying_data(m_stream, m_context,
+					&snpid, &rsid, &chr, &position,
+					[&alleles](size_t n) { alleles.resize(n); },
+					[&alleles](size_t i, string const& allele) { alleles.at(i) = allele; });
+				skip_genotype_data_block(m_stream, m_context);
+			});
 		}
 		// the number of variants computed
 		if (count < 0)
@@ -824,13 +888,12 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 		// for-loop
 		for (size_t idx=start; count > 0; idx++, count--)
 		{
-			if (!bgen::read_snp_identifying_data(m_stream, m_context,
-				&snpid, &rsid, &chr, &position,
-				[&alleles](size_t n) { alleles.resize(n); },
-				[&alleles](size_t i, string const& allele) { alleles.at(i) = allele; }))
-			{
-				throw_truncated(idx);
-			}
+			read_bgen(m_stream, filename, idx, [&]() {
+				bgen::read_snp_identifying_data(m_stream, m_context,
+					&snpid, &rsid, &chr, &position,
+					[&alleles](size_t n) { alleles.resize(n); },
+					[&alleles](size_t i, string const& allele) { alleles.at(i) = allele; });
+			});
 			// variant.id
 			I32 = idx;
 			GDS_Array_AppendData(varIdx, 1, &I32, svInt32);
@@ -861,9 +924,10 @@ COREARRAY_DLL_EXPORT SEXP SEQ_BGEN_Import(SEXP bgen_fn, SEXP gds_root, SEXP ChrP
 
 			// read probs
 			ProbSetter setter(&probs);
-			bgen::read_and_parse_genotype_data_block<ProbSetter>(m_stream,
-				m_context, setter, &m_buffer1, &m_buffer2);
-			if (!m_stream) throw_truncated(idx);
+			read_bgen(m_stream, filename, idx, [&]() {
+				bgen::read_and_parse_genotype_data_block<ProbSetter>(m_stream,
+					m_context, setter, &m_buffer1, &m_buffer2);
+			});
 			// missing genotypes in layout v1.1
 			if (layout1) set_missing_layout1(probs);
 			// phased haplotypes ==> genotype probabilities

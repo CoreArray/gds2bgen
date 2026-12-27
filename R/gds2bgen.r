@@ -76,6 +76,7 @@ seqBGEN_Info <- function(bgen.fn=NULL, scan.ploidy=FALSE, verbose=TRUE)
 
     stopifnot(length(bgen.fn)==1L, !is.na(bgen.fn))
     bgen.fn <- path.expand(bgen.fn)
+    if (dir.exists(bgen.fn)) stop("'", bgen.fn, "' is a directory.")
     rv <- .Call(SEQ_BGEN_Info, bgen.fn)
     names(rv) <- c("num.sample", "num.variant", "compression", "layout",
         "unphased", "bits", "ploidy.min", "ploidy.max", "sample.id")

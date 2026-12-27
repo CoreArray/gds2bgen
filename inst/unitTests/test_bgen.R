@@ -69,6 +69,9 @@ library(gds2bgen)
     fn
 }
 
+# the error message, or "" if no error
+.error <- function(x) tryCatch({ x; "" }, error=conditionMessage)
+
 .to_bgen <- function(gds, ...)
 {
     fn <- tempfile(fileext=".bgen")
@@ -242,9 +245,8 @@ test.info.scan_ploidy <- function()
         for (n in length(r) - c(1L, 30L, 60L))
         {
             writeBin(r[seq_len(n)], fn)
-            e <- tryCatch(seqBGEN_Info(fn, scan.ploidy=TRUE, verbose=FALSE),
-                error=conditionMessage)
-            checkTrue(is.character(e) && grepl("truncated", e), "truncated")
+            e <- .error(seqBGEN_Info(fn, scan.ploidy=TRUE, verbose=FALSE))
+            checkTrue(grepl("truncated", e), "truncated")
         }
     }
 
@@ -298,12 +300,70 @@ test.corrupted_file <- function()
         {
             writeBin(x[[i]], out.fn)
             msg <- sprintf("compression: %s, %d", z, i)
-            checkException(.to_gds(out.fn), msg, silent=TRUE)
+            e <- .error(.to_gds(out.fn))
+            # the file name and the variant are shown
+            checkTrue(grepl(out.fn, e, fixed=TRUE), msg)
+            checkTrue(grepl("at variant [0-9]+", e), msg)
             # truncated files, skip the variants before 'start'
             if (i <= 3L)
-                checkException(.to_gds(out.fn, start=199L), msg, silent=TRUE)
+            {
+                checkTrue(grepl("unexpected end of file", e), msg)
+                if (i <= 2L) checkTrue(grepl("at variant 199", e), msg)
+                checkIdentical(.error(.to_gds(out.fn, start=199L)), e, msg)
+            }
         }
     }
+}
+
+
+test.invalid_file <- function()
+{
+    fn <- tempfile(fileext=".bgen")
+    on.exit(unlink(fn, recursive=TRUE))
+    check <- function(pattern, nm=fn)
+    {
+        for (e in c(.error(seqBGEN_Info(nm, verbose=FALSE)),
+            .error(seqBGEN_Info(nm, scan.ploidy=TRUE, verbose=FALSE)),
+            .error(.to_gds(nm))))
+        {
+            checkTrue(grepl(pattern, e), paste(pattern, "<>", e))
+            checkTrue(grepl(nm, e, fixed=TRUE), "file name")
+        }
+    }
+    check("^Can't open the file")
+    file.create(fn)
+    check("is empty")
+    # not a bgen file
+    check("is not a bgen file", seqExampleFileName("vcf"))
+    check("is not a bgen file", seqExampleFileName("gds"))
+    writeLines(c("##fileformat=VCFv4.2", "#CHROM"), fn)
+    check("is not a bgen file")
+    writeBin(raw(100L), fn)
+    check("is not a bgen file")
+
+    # truncated in the header and the sample identifiers
+    r <- readBin(.bgen.fn(), "raw", file.size(.bgen.fn()))
+    writeBin(r[1:10], fn)
+    check("is not a bgen file")
+    for (n in c(20L, 22L, 24L, 30L, 60L))
+    {
+        writeBin(r[seq_len(n)], fn)
+        check("unexpected end of file before the first variant")
+    }
+    # truncated in the first variant
+    writeBin(r[seq_len(.int(r[1:4]) + 4L + 10L)], fn)
+    check("unexpected end of file at variant 1\\.")
+    # wrong header size, and unknown layout
+    v <- r; v[5:8] <- as.raw(c(1L, 0L, 0L, 0L))
+    writeBin(v, fn)
+    check("its header is corrupted")
+    v <- r; i <- .int(r[5:8]) + 1L; v[i] <- v[i] | as.raw(0x10)
+    writeBin(v, fn)
+    check("^Unsupported layout version")
+
+    # a directory
+    unlink(fn); dir.create(fn)
+    check("is a directory")
 }
 
 
